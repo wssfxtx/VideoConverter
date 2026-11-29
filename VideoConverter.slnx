@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VideoConverter.Core/VideoConverter.Core.csproj" />
+    <Project Path="src/VideoConverter.Engine.Local/VideoConverter.Engine.Local.csproj" />
+    <Project Path="src/VideoConverter.UI/VideoConverter.UI.csproj" />
+    <Project Path="src/VideoConverter.Desktop/VideoConverter.Desktop.csproj" />
+    <Project Path="src/VideoConverter.Web.Server/VideoConverter.Web.Server.csproj" />
+    <Project Path="src/VideoConverter.Web.Client/VideoConverter.Web.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VideoConverter.Tests/VideoConverter.Tests.csproj" />
+  </Folder>
+</Solution>

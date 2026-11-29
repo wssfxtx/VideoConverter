@@ -1,0 +1,23 @@
+services:
+  videoconverter-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: apex-video-converter
+    ports:
+      - "8080:8080"
+    environment:
+      - ASPNETCORE_URLS=http://+:8080
+      - VIDEOCONVERTER_MEDIA_ROOTS=/media
+      - VIDEOCONVERTER_UPLOAD_DIR=/data/_uploads
+      - VIDEOCONVERTER_CONFIG_DIR=/app/config
+    volumes:
+      # 宿主机媒体目录挂载到 /media（支持浏览器目录浏览与原地输出）
+      - ./media:/media
+      # 浏览器上传临时存储
+      - ./uploads:/data/_uploads
+      # 持久化配置（含多服务器 Samba 配置、主题等）
+      - ./config:/app/config
+      # 持久化自动下载的 Linux FFmpeg 核心与动态链接库
+      - ./ffmpeg:/app/ffmpeg
+    restart: unless-stopped

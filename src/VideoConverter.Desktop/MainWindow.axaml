@@ -1,0 +1,15 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:VideoConverter.Views"
+        xmlns:vm="using:VideoConverter.ViewModels"
+        x:Class="VideoConverter.Desktop.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="APEX VIDEO TRANSLATOR"
+        Width="1200" Height="800"
+        MinWidth="960" MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        WindowDecorations="None"
+        Background="Transparent"
+        DragDrop.AllowDrop="True">
+    <views:MainView />
+</Window>

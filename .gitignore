@@ -1,0 +1,59 @@
+# .NET build & publish outputs
+bin/
+obj/
+out/
+dist/
+publish/
+[Bb]uild/
+[Dd]ebug/
+[Rr]elease/
+[Rr]eleases/
+TestResults/
+coverage*/
+*.trx
+*.coverage
+*.coveragexml
+
+# NuGet / packages
+*.nupkg
+*.snupkg
+.nuget/
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Generated WASM static bundle copied into Web.Server (keep Web.Client/wwwroot tracked!)
+src/VideoConverter.Web.Server/wwwroot/
+
+# Auto-downloaded FFmpeg binaries & native libs (large binaries)
+ffmpeg/
+
+# Runtime / Docker local data, config & secrets (Samba credentials in settings.json)
+settings.json
+config/
+media/
+uploads/
+*.userprefs
+
+# Temporary test outputs & user media files
+*_converted.*
+*.mp4.bak
+
+# IDE & Editors
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temp backups
+*.log
+logs/
+*.tmp
+*.bak

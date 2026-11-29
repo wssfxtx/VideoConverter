@@ -1,0 +1,280 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using VideoConverter.Models;
+using VideoConverter.Services;
+using VideoConverter.Web.Server.Hubs;
+using VideoConverter.Web.Server.Services;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = null; // Allow large video uploads
+});
+
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = long.MaxValue;
+    options.ValueLengthLimit = int.MaxValue;
+    options.MultipartHeadersLengthLimit = int.MaxValue;
+});
+
+builder.Services.AddSignalR();
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.AllowAnyHeader().AllowAnyMethod().SetIsOriginAllowed(_ => true).AllowCredentials();
+    });
+});
+
+builder.Services.AddSingleton<IResolutionService, ResolutionService>();
+builder.Services.AddSingleton<IFileDiscoveryService, FileDiscoveryService>();
+builder.Services.AddSingleton<ISambaService, SambaService>();
+builder.Services.AddSingleton<IHardwareDetectionService, HardwareDetectionService>();
+builder.Services.AddSingleton<IFFmpegService, FFmpegService>();
+builder.Services.AddSingleton<IFFmpegUpdateService, FFmpegUpdateService>();
+builder.Services.AddSingleton<IProcessSuspendService, ProcessSuspendService>();
+builder.Services.AddSingleton<IAppSettingsService>(_ => new AppSettingsService());
+
+builder.Services.AddSingleton<LocalTranscodeBackend>(sp =>
+{
+    var capabilities = new PlatformCapabilities
+    {
+        SupportsLocalFilePaths = false,
+        SupportsFolderPicker = false,
+        SupportsLocalFolderOpen = false,
+        SupportsCustomFFmpegPicker = false,
+        SupportsBrowserUpload = true,
+        SupportsServerDirectoryBrowser = true,
+        SupportsDownloadOutput = true,
+        SupportsWindowChrome = false,
+        SupportsSamba = true,
+        PlatformLabel = $"Docker/Web · {RuntimeInformation.OSDescription}"
+    };
+
+    return new LocalTranscodeBackend(
+        sp.GetRequiredService<IHardwareDetectionService>(),
+        sp.GetRequiredService<IFFmpegService>(),
+        sp.GetRequiredService<IFileDiscoveryService>(),
+        sp.GetRequiredService<IProcessSuspendService>(),
+        sp.GetRequiredService<IFFmpegUpdateService>(),
+        capabilities,
+        sambaService: sp.GetRequiredService<ISambaService>(),
+        settingsService: sp.GetRequiredService<IAppSettingsService>());
+});
+builder.Services.AddSingleton<ITranscodeBackend>(sp => sp.GetRequiredService<LocalTranscodeBackend>());
+builder.Services.AddHostedService<TranscodeHubBroadcaster>();
+
+var app = builder.Build();
+
+app.UseCors();
+
+// Serve Avalonia WASM static bundle (wwwroot) with required MIME types
+var contentTypeProvider = new FileExtensionContentTypeProvider();
+contentTypeProvider.Mappings[".wasm"] = "application/wasm";
+contentTypeProvider.Mappings[".dat"] = "application/octet-stream";
+contentTypeProvider.Mappings[".blat"] = "application/octet-stream";
+contentTypeProvider.Mappings[".mjs"] = "application/javascript";
+contentTypeProvider.Mappings[".pdb"] = "application/octet-stream";
+contentTypeProvider.Mappings[".br"] = "application/brotli";
+
+var webRootPath = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+if (Directory.Exists(webRootPath))
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new PhysicalFileProvider(webRootPath),
+        ContentTypeProvider = contentTypeProvider,
+        ServeUnknownFileTypes = true
+    });
+}
+
+// ================= REST API ENDPOINTS (MODE C) =================
+app.MapGet("/api/engine/status", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.GetEngineStatusAsync(ct)));
+
+app.MapPost("/api/engine/detect", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.AutoDetectFFmpegAsync(ct)));
+
+app.MapPost("/api/engine/upgrade", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.UpgradeFFmpegAsync(ct)));
+
+app.MapPost("/api/engine/ffmpeg-path", async (SetFFmpegPathRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.SetCustomFFmpegPathAsync(req.Path, ct)));
+
+app.MapGet("/api/settings", (IAppSettingsService settingsService) =>
+    Results.Ok(settingsService.LoadSettings()));
+
+app.MapPut("/api/settings", (AppSettings settings, IAppSettingsService settingsService) =>
+{
+    settingsService.SaveSettings(settings);
+    return Results.Ok(settings);
+});
+
+app.MapGet("/api/queue", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.GetQueueSnapshotAsync(ct)));
+
+app.MapGet("/api/browse", async (string? path, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.BrowseServerDirectoryAsync(path, ct)));
+
+app.MapPost("/api/queue/server-paths", async (AddPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.AddServerPathsAsync(req.Paths, req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct)));
+
+app.MapPost("/api/queue/upload", async (HttpRequest httpReq, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    if (!httpReq.HasFormContentType)
+    {
+        return Results.BadRequest("Expected multipart/form-data.");
+    }
+
+    var form = await httpReq.ReadFormAsync(ct);
+    var profile = new ConversionProfile();
+    if (form.TryGetValue("profile", out var profileJson) && !string.IsNullOrWhiteSpace(profileJson))
+    {
+        profile = JsonSerializer.Deserialize<ConversionProfile>(profileJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new ConversionProfile();
+    }
+
+    var pickedFiles = new List<PickedInputFile>();
+    foreach (var formFile in form.Files)
+    {
+        var captured = formFile;
+        pickedFiles.Add(new PickedInputFile
+        {
+            FileName = captured.FileName,
+            SizeBytes = captured.Length,
+            OpenReadAsync = _ => Task.FromResult(captured.OpenReadStream())
+        });
+    }
+
+    var snapshot = await backend.AddUploadedFilesAsync(pickedFiles, profile, saveToSource: true, outputDir: null, ct: ct);
+    return Results.Ok(snapshot);
+}).DisableAntiforgery();
+
+app.MapPost("/api/queue/start", async (StartQueueRequest req, ITranscodeBackend backend) =>
+{
+    _ = Task.Run(() => backend.StartAllAsync(req, CancellationToken.None));
+    return Results.Accepted();
+});
+
+app.MapPost("/api/queue/pause-all", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.PauseAllAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/resume-all", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.ResumeAllAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/cancel-all", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.CancelAllAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/clear-completed", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.ClearCompletedAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/clear-all", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.ClearAllAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/refresh", async (AddPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.RefreshPendingTasksAsync(req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/tasks/{id}/pause", async (string id, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.PauseTaskAsync(id, ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/tasks/{id}/resume", async (string id, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.ResumeTaskAsync(id, ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/tasks/{id}/cancel", async (string id, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.CancelTaskAsync(id, ct);
+    return Results.Ok();
+});
+
+app.MapDelete("/api/tasks/{id}", async (string id, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.RemoveTaskAsync(id, ct);
+    return Results.Ok();
+});
+
+app.MapGet("/api/tasks/{id}/download", async (string id, LocalTranscodeBackend backend, CancellationToken ct) =>
+{
+    var opened = await backend.OpenOutputDownloadAsync(id, ct);
+    if (opened == null)
+    {
+        return Results.NotFound();
+    }
+    return Results.File(opened.Value.Stream, contentType: "application/octet-stream", fileDownloadName: opened.Value.FileName, enableRangeProcessing: true);
+});
+
+// ================= MULTI-SERVER SAMBA ENDPOINTS =================
+app.MapGet("/api/samba/servers", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.GetSambaServersAsync(ct)));
+
+app.MapPost("/api/samba/servers", async (SambaServerConfig server, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.SaveSambaServerAsync(server, ct)));
+
+app.MapDelete("/api/samba/servers/{id}", async (string id, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.DeleteSambaServerAsync(id, ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/samba/test", async (SambaServerConfig server, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.TestSambaConnectionAsync(server, ct)));
+
+app.MapGet("/api/samba/browse", async (string serverId, string? shareName, string? path, ITranscodeBackend backend, CancellationToken ct) =>
+{
+    try
+    {
+        return Results.Ok(await backend.BrowseSambaDirectoryAsync(serverId, shareName, path, ct));
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+app.MapPost("/api/samba/queue", async (AddSambaPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.AddSambaPathsAsync(req, ct)));
+
+app.MapHub<TranscodeHub>("/hubs/transcode");
+
+if (File.Exists(Path.Combine(webRootPath, "index.html")))
+{
+    app.MapFallbackToFile("index.html");
+}
+
+app.Run();
+
+public partial class Program { }

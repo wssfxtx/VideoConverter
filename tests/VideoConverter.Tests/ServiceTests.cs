@@ -1,0 +1,702 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using VideoConverter.Models;
+using VideoConverter.Services;
+using VideoConverter.ViewModels;
+using Xunit;
+
+namespace VideoConverter.Tests;
+
+internal sealed class NoopPlatformFileActions : IPlatformFileActions
+{
+    public Task<IReadOnlyList<PickedInputFile>> PickVideoFilesAsync() => Task.FromResult<IReadOnlyList<PickedInputFile>>(Array.Empty<PickedInputFile>());
+    public Task<IReadOnlyList<string>> PickLocalFoldersAsync() => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+    public Task<string?> PickOutputDirectoryAsync() => Task.FromResult<string?>(null);
+    public Task<string?> PickFFmpegExecutableAsync() => Task.FromResult<string?>(null);
+    public Task OpenOrDownloadOutputAsync(string taskId, string outputPath) => Task.CompletedTask;
+}
+
+public class ServiceTests
+{
+    private static (MainViewModel Vm, LocalTranscodeBackend Backend) CreateTestViewModel(
+        IAppSettingsService? settingsService = null,
+        IEnumerable<string>? mediaRoots = null)
+    {
+        var resolution = new ResolutionService();
+        var backend = new LocalTranscodeBackend(
+            new HardwareDetectionService(),
+            new FFmpegService(resolution),
+            new FileDiscoveryService(),
+            new ProcessSuspendService(),
+            new FFmpegUpdateService(),
+            allowedMediaRoots: mediaRoots);
+
+        var vm = new MainViewModel(
+            backend,
+            new NoopPlatformFileActions(),
+            settingsService ?? new AppSettingsService(Path.Combine(Path.GetTempPath(), $"test_settings_{Guid.NewGuid():N}.json")),
+            autoInitialize: false);
+
+        return (vm, backend);
+    }
+
+    private static string ResolveSampleVideoPath()
+    {
+        string[] candidates =
+        {
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "sample_test.mp4"),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "sample_test.mp4"),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sample_test.mp4"),
+            Path.Combine(Environment.CurrentDirectory, "sample_test.mp4"),
+            @"D:\Projects\VideoConverter\sample_test.mp4"
+        };
+
+        foreach (var c in candidates)
+        {
+            if (File.Exists(c)) return Path.GetFullPath(c);
+        }
+
+        return candidates[^1];
+    }
+
+    [Fact]
+    public void ResolutionService_BuildScaleFilter_ReturnsExpectedFilter()
+    {
+        var service = new ResolutionService();
+
+        Assert.Empty(service.BuildScaleFilter(0));
+
+        string filter1080 = service.BuildScaleFilter(1920);
+        Assert.Contains("min(iw,1920)", filter1080);
+        Assert.Contains("min(ih,1920)", filter1080);
+        Assert.Contains("-2", filter1080);
+    }
+
+    [Theory]
+    [InlineData(3840, 2160, 1920, 1920, 1080)]
+    [InlineData(1920, 1080, 1280, 1280, 720)]
+    [InlineData(1080, 1920, 1280, 720, 1280)]
+    [InlineData(800, 600, 1920, 800, 600)]
+    public void ResolutionService_CalculateResolution_ScalesEvenly(
+        int origW, int origH, int maxEdge, int expectedW, int expectedH)
+    {
+        var service = new ResolutionService();
+        var (w, h) = service.CalculateResolution(origW, origH, maxEdge);
+
+        Assert.Equal(expectedW, w);
+        Assert.Equal(expectedH, h);
+        Assert.True(w % 2 == 0, "Width must be even");
+        Assert.True(h % 2 == 0, "Height must be even");
+    }
+
+    [Fact]
+    public void FileDiscoveryService_DetectsValidVideoExtensions()
+    {
+        var service = new FileDiscoveryService();
+
+        Assert.True(service.IsSupportedVideoFile("test.mp4"));
+        Assert.True(service.IsSupportedVideoFile("movie.MKV"));
+        Assert.True(service.IsSupportedVideoFile("clip.mov"));
+        Assert.True(service.IsSupportedVideoFile("stream.ts"));
+        Assert.True(service.IsSupportedVideoFile("old.avi"));
+        Assert.False(service.IsSupportedVideoFile("image.png"));
+        Assert.False(service.IsSupportedVideoFile("audio.mp3"));
+        Assert.False(service.IsSupportedVideoFile("document.pdf"));
+    }
+
+    [Fact]
+    public void FileDiscoveryService_GenerateOutputPath_AppendsSuffix()
+    {
+        var service = new FileDiscoveryService();
+        string tempFile = Path.Combine(Path.GetTempPath(), "sample_video.mp4");
+
+        string output = service.GenerateOutputPath(tempFile, "mkv");
+        Assert.EndsWith("sample_video_converted.mkv", output);
+    }
+
+    [Fact]
+    public void HardwareDetectionService_ReturnsAllVendorsAndDefault()
+    {
+        var service = new HardwareDetectionService();
+        var result = service.DetectHardware();
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Options);
+        Assert.Contains(result.Options, o => o.Vendor == HardwareVendor.Auto);
+        Assert.Contains(result.Options, o => o.Vendor == HardwareVendor.Nvidia);
+        Assert.Contains(result.Options, o => o.Vendor == HardwareVendor.AMD);
+        Assert.Contains(result.Options, o => o.Vendor == HardwareVendor.Intel);
+        Assert.Contains(result.Options, o => o.Vendor == HardwareVendor.CPU);
+        Assert.NotNull(result.StatusSummary);
+    }
+
+    [Fact]
+    public void TaskItemViewModel_ProgressAndEta_CalculatesAccurately()
+    {
+        var fileInfo = new VideoFileInfo
+        {
+            Duration = TimeSpan.FromMinutes(2),
+            Width = 1920,
+            Height = 1080
+        };
+
+        var vm = new TaskItemViewModel("input.mp4", "output.mp4", fileInfo);
+        Assert.Equal(ConversionTaskStatus.Ready, vm.Status);
+        Assert.Equal(0, vm.Progress);
+
+        vm.UpdateProgress(new TranscodeProgress(
+            Percentage: 50.0,
+            Fps: 60.0,
+            Speed: "2.0x",
+            CurrentTime: TimeSpan.FromMinutes(1),
+            TotalDuration: TimeSpan.FromMinutes(2),
+            OutputSizeBytes: 50000000
+        ));
+
+        Assert.Equal(50.0, vm.Progress);
+        Assert.Equal(60.0, vm.Fps);
+        Assert.Equal("2.0x", vm.Speed);
+        Assert.Equal("01:00", vm.Eta);
+    }
+
+    [Fact]
+    public async Task FFmpegService_GetFFmpegVersion_ReturnsValidVersion()
+    {
+        var service = new FFmpegService(new ResolutionService());
+        string? version = await service.GetFFmpegVersionAsync();
+
+        Assert.NotNull(version);
+        Assert.NotEmpty(version);
+    }
+
+    [Fact]
+    public async Task MainViewModel_AutoDetectFFmpeg_DetectsAndSetsStatus()
+    {
+        var (vm, _) = CreateTestViewModel();
+        await vm.AutoDetectFFmpegAsync();
+
+        Assert.True(vm.IsFFmpegAvailable);
+        Assert.NotNull(vm.FfmpegLocation);
+        Assert.True(File.Exists(vm.FfmpegLocation));
+        Assert.Equal("#10B981", vm.FfmpegStatusColor);
+        Assert.Contains("就绪", vm.FfmpegStatusBadge);
+    }
+
+    [Theory]
+    [InlineData(18, VideoCodecType.H264, ResolutionPreset.P1080_FHD, "Mbps", "超高画质")]
+    [InlineData(24, VideoCodecType.HEVC, ResolutionPreset.P1080_FHD, "Mbps", "平衡推荐")]
+    [InlineData(32, VideoCodecType.HEVC, ResolutionPreset.P720_HD, "kbps", "极限微缩")]
+    public void MainViewModel_QualityBitrate_CalculatesExpectedTiers(
+        int crf, VideoCodecType codec, ResolutionPreset res, string expectedUnit, string expectedTier)
+    {
+        var (vm, _) = CreateTestViewModel();
+        vm.QualityValue = crf;
+        vm.SelectedCodec = codec;
+        vm.SelectedResolution = res;
+
+        Assert.Contains(expectedUnit, vm.EstimatedBitrate);
+        Assert.Contains(expectedTier, vm.QualityTierName);
+    }
+
+    [Fact]
+    public void FFmpegUpdateService_GetPlatformPackageInfo_DetectsOsAndLibs()
+    {
+        var service = new FFmpegUpdateService();
+        var pkg = service.GetPlatformPackageInfo();
+
+        Assert.Equal(FFmpegService.GetCurrentPlatformRid(), pkg.PlatformRid);
+        Assert.False(string.IsNullOrWhiteSpace(pkg.DownloadUrl));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("ffmpeg.exe", pkg.ExecutableName);
+            Assert.Equal("zip", pkg.ArchiveType);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            Assert.Equal("ffmpeg", pkg.ExecutableName);
+            Assert.Equal("tar.xz", pkg.ArchiveType);
+            Assert.True(pkg.IncludesSharedLibraries);
+            Assert.Contains("libavcodec", pkg.RequiredLibraryPrefixes);
+        }
+    }
+
+    [Fact]
+    public async Task FFmpegUpdateService_CheckUpdate_WorksWithoutCrashing()
+    {
+        var service = new FFmpegUpdateService();
+        var result = await service.CheckUpdateAsync("v8.0.0");
+
+        Assert.NotNull(result);
+        Assert.NotNull(result.DownloadUrl);
+        if (result.LatestVersion != null)
+        {
+            Assert.True(result.HasUpdate);
+        }
+    }
+
+    [Fact]
+    public async Task FFmpegService_EndToEnd_TranscodesToHevcAndScalesResolution()
+    {
+        var resService = new ResolutionService();
+        var ffmpegService = new FFmpegService(resService);
+        string sampleInput = ResolveSampleVideoPath();
+
+        Assert.True(File.Exists(sampleInput), $"sample_test.mp4 should exist at {sampleInput}");
+
+        var probe = await ffmpegService.ProbeVideoAsync(sampleInput);
+        Assert.Equal(1280, probe.Width);
+        Assert.Equal(720, probe.Height);
+        Assert.True(probe.Duration.TotalSeconds > 1);
+
+        string outputPath = Path.Combine(Path.GetTempPath(), $"test_transcode_{Guid.NewGuid():N}.mkv");
+        var profile = new ConversionProfile
+        {
+            Codec = VideoCodecType.HEVC,
+            Container = ContainerFormat.MKV,
+            Resolution = ResolutionPreset.Custom,
+            CustomLongEdge = 640,
+            Acceleration = HardwareVendor.CPU,
+            Quality = 28,
+            CopyAudio = true
+        };
+
+        try
+        {
+            await ffmpegService.TranscodeAsync(
+                sampleInput,
+                outputPath,
+                profile,
+                probe,
+                HardwareVendor.CPU,
+                progress: null,
+                onProcessStarted: null);
+
+            Assert.True(File.Exists(outputPath), "Output file should be created");
+            var outInfo = new FileInfo(outputPath);
+            Assert.True(outInfo.Length > 0, "Output file must not be empty");
+
+            var outProbe = await ffmpegService.ProbeVideoAsync(outputPath);
+            Assert.Equal(640, outProbe.Width);
+            Assert.Equal(360, outProbe.Height);
+            Assert.Contains("hevc", outProbe.VideoCodec, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (File.Exists(outputPath))
+            {
+                try { File.Delete(outputPath); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public void AppSettingsService_SaveAndLoad_PersistsTheme()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var service = new AppSettingsService(tempFile);
+            var initial = service.LoadSettings();
+            Assert.Equal("Light", initial.Theme);
+
+            service.SaveSettings(new AppSettings { Theme = "Dark" });
+
+            var reloaded = service.LoadSettings();
+            Assert.Equal("Dark", reloaded.Theme);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) { try { File.Delete(tempFile); } catch { } }
+        }
+    }
+
+    [Fact]
+    public void MainViewModel_ToggleTheme_SwitchesAndSavesSettings()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"settings_vm_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var settingsService = new AppSettingsService(tempFile);
+            var (vm, _) = CreateTestViewModel(settingsService);
+
+            Assert.False(vm.IsDarkTheme);
+            Assert.Equal("🌙", vm.ThemeIcon);
+            Assert.Equal("深色", vm.ThemeText);
+
+            vm.ToggleThemeCommand.Execute(null);
+            Assert.True(vm.IsDarkTheme);
+            Assert.Equal("☀️", vm.ThemeIcon);
+            Assert.Equal("浅色", vm.ThemeText);
+
+            Assert.Equal("Dark", settingsService.LoadSettings().Theme);
+
+            vm.ToggleThemeCommand.Execute(null);
+            Assert.False(vm.IsDarkTheme);
+            Assert.Equal("🌙", vm.ThemeIcon);
+            Assert.Equal("深色", vm.ThemeText);
+
+            Assert.Equal("Light", settingsService.LoadSettings().Theme);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) { try { File.Delete(tempFile); } catch { } }
+        }
+    }
+
+    [Fact]
+    public void MainViewModel_SaveToSourceDirectory_And_UseSourceDirectoryCommand()
+    {
+        var (vm, _) = CreateTestViewModel();
+
+        vm.OutputDirectory = @"C:\TestOutput";
+        Assert.False(vm.SaveToSourceDirectory);
+
+        vm.UseSourceDirectoryCommand.Execute(null);
+        Assert.True(vm.SaveToSourceDirectory);
+        Assert.Equal(string.Empty, vm.OutputDirectory);
+        Assert.Contains("源文件同级目录", vm.OutputDirectoryPlaceholder);
+    }
+
+    [Fact]
+    public void AppSettingsService_PersistsSourceDirectoryAndDeletionOptions()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"settings_opts_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var service = new AppSettingsService(tempFile);
+            var settings = new AppSettings
+            {
+                Theme = "Dark",
+                SaveToSourceDirectory = false,
+                DeleteSourceAfterConversion = true,
+                OutputDirectory = @"D:\MyVideos"
+            };
+
+            service.SaveSettings(settings);
+
+            var loaded = service.LoadSettings();
+            Assert.Equal("Dark", loaded.Theme);
+            Assert.False(loaded.SaveToSourceDirectory);
+            Assert.True(loaded.DeleteSourceAfterConversion);
+            Assert.Equal(@"D:\MyVideos", loaded.OutputDirectory);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) { try { File.Delete(tempFile); } catch { } }
+        }
+    }
+
+    [Fact]
+    public async Task MainViewModel_StartAll_AutoFallsBackToCpu_WhenHardwareFails()
+    {
+        string sampleInput = ResolveSampleVideoPath();
+        Assert.True(File.Exists(sampleInput));
+
+        var (vm, _) = CreateTestViewModel();
+        await vm.InitializeAsync();
+        vm.SelectedHardware = vm.HardwareOptions.FirstOrDefault(x => x.Vendor == HardwareVendor.Nvidia);
+        vm.SelectedCodec = VideoCodecType.H264;
+        vm.SelectedContainer = ContainerFormat.MP4;
+        vm.SelectedResolution = ResolutionPreset.P720_HD;
+
+        await vm.AddVideoFilesAsync(new[] { sampleInput });
+        Assert.Single(vm.Tasks);
+
+        var task = vm.Tasks[0];
+        try
+        {
+            await vm.StartAllAsync();
+
+            Assert.Equal(ConversionTaskStatus.Completed, task.Status);
+            Assert.Equal(100.0, task.Progress);
+            Assert.Equal("显卡不兼容已切CPU软编", task.EngineBadge);
+            Assert.True(File.Exists(task.OutputPath));
+        }
+        finally
+        {
+            if (File.Exists(task.OutputPath))
+            {
+                try { File.Delete(task.OutputPath); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ModeC_ServerDirectoryBrowser_EnforcesAllowedRootsAndListsVideos()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"vc_root_{Guid.NewGuid():N}");
+        string sub = Path.Combine(root, "movies");
+        Directory.CreateDirectory(sub);
+        string videoFile = Path.Combine(sub, "clip.mp4");
+        string txtFile = Path.Combine(sub, "readme.txt");
+        File.WriteAllText(videoFile, "dummy");
+        File.WriteAllText(txtFile, "ignore");
+
+        try
+        {
+            var (_, backend) = CreateTestViewModel(mediaRoots: new[] { root });
+
+            // Traversal outside root must clamp back to root
+            var outsideListing = await backend.BrowseServerDirectoryAsync(Path.GetTempPath());
+            Assert.Equal(Path.GetFullPath(root), outsideListing.CurrentPath);
+            Assert.Single(outsideListing.Entries);
+            Assert.True(outsideListing.Entries[0].IsDirectory);
+            Assert.Equal("movies", outsideListing.Entries[0].Name);
+
+            // Browsing subfolder lists only video files (ignores readme.txt)
+            var subListing = await backend.BrowseServerDirectoryAsync(sub);
+            Assert.Single(subListing.Entries);
+            Assert.Equal("clip.mp4", subListing.Entries[0].Name);
+            Assert.True(subListing.Entries[0].IsVideo);
+
+            // Adding outside path must be rejected
+            var snapshotOutside = await backend.AddServerPathsAsync(
+                new[] { Path.Combine(Path.GetTempPath(), "evil.mp4") },
+                new ConversionProfile(),
+                saveToSource: true,
+                outputDir: null);
+            Assert.Empty(snapshotOutside.Tasks);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ModeC_AddUploadedFiles_AcceptsStreamAndQueuesTask()
+    {
+        var (_, backend) = CreateTestViewModel();
+        var picked = new PickedInputFile
+        {
+            FileName = "browser_upload.mp4",
+            SizeBytes = 10,
+            OpenReadAsync = _ => Task.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes("0123456789")))
+        };
+
+        var snapshot = await backend.AddUploadedFilesAsync(
+            new[] { picked },
+            new ConversionProfile(),
+            saveToSource: true,
+            outputDir: null);
+
+        try
+        {
+            Assert.Single(snapshot.Tasks);
+            Assert.True(snapshot.Tasks[0].IsUploadedSource);
+            Assert.EndsWith("browser_upload.mp4", snapshot.Tasks[0].SourcePath);
+            Assert.True(File.Exists(snapshot.Tasks[0].SourcePath));
+        }
+        finally
+        {
+            foreach (var t in snapshot.Tasks)
+            {
+                if (File.Exists(t.SourcePath))
+                {
+                    try { File.Delete(t.SourcePath); } catch { }
+                }
+            }
+        }
+    }
+
+    private sealed class MockSambaService : ISambaService
+    {
+        private readonly string _backingRoot;
+        private readonly IFileDiscoveryService _discovery = new FileDiscoveryService();
+
+        public MockSambaService(string backingRoot) => _backingRoot = backingRoot;
+
+        private string ResolveLocal(string shareName, string relPath)
+        {
+            string clean = (relPath ?? string.Empty).Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            return string.IsNullOrEmpty(clean)
+                ? Path.Combine(_backingRoot, shareName)
+                : Path.Combine(_backingRoot, shareName, clean);
+        }
+
+        public Task<SambaConnectionTestResult> TestConnectionAsync(SambaServerConfig server, CancellationToken ct = default)
+            => Task.FromResult(new SambaConnectionTestResult { Success = true, Message = "OK", Shares = new List<string> { "media" } });
+
+        public Task<SambaDirectoryListing> BrowseDirectoryAsync(SambaServerConfig server, string? shareName, string? relativePath, CancellationToken ct = default)
+        {
+            string share = string.IsNullOrWhiteSpace(shareName) ? "media" : shareName;
+            string dir = ResolveLocal(share, relativePath ?? string.Empty);
+            var entries = Directory.EnumerateFiles(dir)
+                .Where(_discovery.IsSupportedVideoFile)
+                .Select(f => new SambaDirectoryEntry
+                {
+                    Name = Path.GetFileName(f),
+                    ShareName = share,
+                    RelativePath = Path.GetRelativePath(Path.Combine(_backingRoot, share), f).Replace('\\', '/'),
+                    FullSambaUri = SambaService.BuildSambaUri(server.Id, share, Path.GetRelativePath(Path.Combine(_backingRoot, share), f)),
+                    IsVideo = true,
+                    SizeBytes = new FileInfo(f).Length
+                }).ToList();
+            return Task.FromResult(new SambaDirectoryListing { ServerId = server.Id, ShareName = share, Entries = entries });
+        }
+
+        public Task<IReadOnlyList<SambaDirectoryEntry>> FindVideoFilesAsync(SambaServerConfig server, string shareName, IEnumerable<string> relativePaths, bool recursive = true, CancellationToken ct = default)
+        {
+            var list = new List<SambaDirectoryEntry>();
+            foreach (var rel in relativePaths)
+            {
+                string local = ResolveLocal(shareName, rel);
+                foreach (var f in _discovery.FindVideoFiles(local, recursive))
+                {
+                    string relChild = Path.GetRelativePath(Path.Combine(_backingRoot, shareName), f).Replace('\\', '/');
+                    list.Add(new SambaDirectoryEntry
+                    {
+                        Name = Path.GetFileName(f),
+                        ShareName = shareName,
+                        RelativePath = relChild,
+                        FullSambaUri = SambaService.BuildSambaUri(server.Id, shareName, relChild),
+                        IsVideo = true,
+                        SizeBytes = new FileInfo(f).Length
+                    });
+                }
+            }
+            return Task.FromResult<IReadOnlyList<SambaDirectoryEntry>>(list);
+        }
+
+        public Task<VideoFileInfo> ProbeRemoteMetaFallbackAsync(SambaServerConfig server, string shareName, string relativePath, CancellationToken ct = default)
+            => Task.FromResult(new VideoFileInfo { FileName = Path.GetFileName(relativePath) });
+
+        public Task DownloadFileAsync(SambaServerConfig server, string shareName, string relativePath, string localDestPath, IProgress<double>? progress = null, CancellationToken ct = default)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(localDestPath)!);
+            File.Copy(ResolveLocal(shareName, relativePath), localDestPath, overwrite: true);
+            progress?.Report(100);
+            return Task.CompletedTask;
+        }
+
+        public Task UploadFileAsync(SambaServerConfig server, string shareName, string relativePath, string localSourcePath, IProgress<double>? progress = null, CancellationToken ct = default)
+        {
+            string dest = ResolveLocal(shareName, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(localSourcePath, dest, overwrite: true);
+            progress?.Report(100);
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> FileExistsAndNonEmptyAsync(SambaServerConfig server, string shareName, string relativePath, CancellationToken ct = default)
+        {
+            string p = ResolveLocal(shareName, relativePath);
+            return Task.FromResult(File.Exists(p) && new FileInfo(p).Length > 0);
+        }
+
+        public Task DeleteFileAsync(SambaServerConfig server, string shareName, string relativePath, CancellationToken ct = default)
+        {
+            string p = ResolveLocal(shareName, relativePath);
+            if (File.Exists(p)) File.Delete(p);
+            return Task.CompletedTask;
+        }
+
+        public Task<Stream> OpenReadStreamAsync(SambaServerConfig server, string shareName, string relativePath, CancellationToken ct = default)
+            => Task.FromResult<Stream>(File.OpenRead(ResolveLocal(shareName, relativePath)));
+    }
+
+    [Fact]
+    public async Task Samba_MultiServerPersistence_And_EndToEndTranscode()
+    {
+        string smbRoot = Path.Combine(Path.GetTempPath(), $"vc_smb_{Guid.NewGuid():N}");
+        string shareFolder = Path.Combine(smbRoot, "media", "clips");
+        Directory.CreateDirectory(shareFolder);
+        string settingsPath = Path.Combine(Path.GetTempPath(), $"vc_smb_settings_{Guid.NewGuid():N}.json");
+        string remoteVideo = Path.Combine(shareFolder, "sample.mp4");
+        File.Copy(ResolveSampleVideoPath(), remoteVideo, overwrite: true);
+
+        try
+        {
+            var settingsService = new AppSettingsService(settingsPath);
+            var resolution = new ResolutionService();
+            var fileDiscovery = new FileDiscoveryService();
+            var mockSmb = new MockSambaService(smbRoot);
+
+            var backend = new LocalTranscodeBackend(
+                new HardwareDetectionService(),
+                new FFmpegService(resolution),
+                fileDiscovery,
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                sambaService: mockSmb,
+                settingsService: settingsService);
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), settingsService, autoInitialize: false);
+
+            // Save 2 Samba servers
+            var s1 = await backend.SaveSambaServerAsync(new SambaServerConfig { Name = "NAS-1", Host = "192.168.1.10", ShareName = "media" });
+            var s2 = await backend.SaveSambaServerAsync(new SambaServerConfig { Name = "NAS-2", Host = "192.168.1.20", ShareName = "backup" });
+
+            // Toggling theme must preserve Samba servers
+            vm.ToggleThemeCommand.Execute(null);
+            var servers = await backend.GetSambaServersAsync();
+            Assert.Equal(2, servers.Count);
+            Assert.Contains(servers, s => s.Id == s1.Id && s.Name == "NAS-1");
+            Assert.Contains(servers, s => s.Id == s2.Id && s.Name == "NAS-2");
+
+            // Add folder recursively from Samba NAS-1
+            var snap = await backend.AddSambaPathsAsync(new AddSambaPathsRequest
+            {
+                ServerId = s1.Id,
+                ShareName = "media",
+                Paths = new List<string> { "clips" },
+                Profile = new ConversionProfile
+                {
+                    Codec = VideoCodecType.H264,
+                    Container = ContainerFormat.MP4,
+                    Acceleration = HardwareVendor.CPU,
+                    Quality = 28
+                },
+                SaveToSourceDirectory = true
+            });
+
+            Assert.Single(snap.Tasks);
+            Assert.Equal($"smb://{s1.Id}/media/clips/sample.mp4", snap.Tasks[0].SourcePath);
+            Assert.Equal($"smb://{s1.Id}/media/clips/sample_converted.mp4", snap.Tasks[0].OutputPath);
+
+            // Execute transcode + upload back to Samba + delete remote source
+            await backend.StartAllAsync(new StartQueueRequest
+            {
+                Profile = new ConversionProfile
+                {
+                    Codec = VideoCodecType.H264,
+                    Container = ContainerFormat.MP4,
+                    Acceleration = HardwareVendor.CPU,
+                    Quality = 28
+                },
+                SaveToSourceDirectory = true,
+                DeleteSourceAfterConversion = true
+            });
+
+            var after = await backend.GetQueueSnapshotAsync();
+            Assert.Equal(ConversionTaskStatus.Completed, after.Tasks[0].Status);
+            Assert.True(after.Tasks[0].CanDownload);
+            Assert.True(after.Tasks[0].SourceDeleted);
+
+            string expectedRemoteOut = Path.Combine(shareFolder, "sample_converted.mp4");
+            Assert.True(File.Exists(expectedRemoteOut), "Converted output should be uploaded back to Samba share");
+            Assert.True(new FileInfo(expectedRemoteOut).Length > 0);
+            Assert.False(File.Exists(remoteVideo), "Original Samba video should be deleted when DeleteSourceAfterConversion is true");
+
+            // Verify OpenOutputDownloadAsync streams from Samba cleanly
+            var downloaded = await backend.OpenOutputDownloadAsync(after.Tasks[0].Id);
+            Assert.NotNull(downloaded);
+            await using (downloaded!.Value.Stream)
+            {
+                Assert.Equal("sample_converted.mp4", downloaded.Value.FileName);
+                Assert.True(downloaded.Value.Stream.Length > 0);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(smbRoot, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
+}

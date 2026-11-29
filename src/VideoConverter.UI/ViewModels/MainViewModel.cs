@@ -1,0 +1,1218 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using VideoConverter.Models;
+using VideoConverter.Services;
+
+namespace VideoConverter.ViewModels;
+
+public interface IWindowController
+{
+    void Minimize();
+    void ToggleMaximize();
+    void Close();
+}
+
+public partial class ServerBrowserEntryViewModel : ObservableObject
+{
+    public ServerDirectoryEntry Entry { get; }
+
+    [ObservableProperty]
+    private bool _isSelected;
+
+    public string Name => Entry.Name;
+    public string FullPath => Entry.FullPath;
+    public bool IsDirectory => Entry.IsDirectory;
+    public bool IsVideo => Entry.IsVideo;
+    public string Icon => Entry.IsDirectory ? "📁" : "🎞️";
+    public string SizeText
+    {
+        get
+        {
+            if (Entry.IsDirectory) return "文件夹";
+            long b = Entry.SizeBytes;
+            if (b < 1024) return $"{b} B";
+            if (b < 1024 * 1024) return $"{b / 1024.0:F1} KB";
+            if (b < 1024 * 1024 * 1024) return $"{b / (1024.0 * 1024):F1} MB";
+            return $"{b / (1024.0 * 1024 * 1024):F2} GB";
+        }
+    }
+
+    public ServerBrowserEntryViewModel(ServerDirectoryEntry entry)
+    {
+        Entry = entry;
+    }
+}
+
+public partial class SambaBrowserEntryViewModel : ObservableObject
+{
+    public SambaDirectoryEntry Entry { get; }
+
+    [ObservableProperty]
+    private bool _isSelected;
+
+    public string Name => Entry.Name;
+    public string ShareName => Entry.ShareName;
+    public string RelativePath => Entry.RelativePath;
+    public string FullSambaUri => Entry.FullSambaUri;
+    public bool IsShare => Entry.IsShare;
+    public bool IsDirectory => Entry.IsDirectory;
+    public bool IsVideo => Entry.IsVideo;
+    public bool CanSelect => !Entry.IsShare;
+    public string SizeText
+    {
+        get
+        {
+            if (Entry.IsShare) return "共享根目录";
+            if (Entry.IsDirectory) return "文件夹";
+            long b = Entry.SizeBytes;
+            if (b < 1024) return $"{b} B";
+            if (b < 1024 * 1024) return $"{b / 1024.0:F1} KB";
+            if (b < 1024 * 1024 * 1024) return $"{b / (1024.0 * 1024):F1} MB";
+            return $"{b / (1024.0 * 1024 * 1024):F2} GB";
+        }
+    }
+
+    public SambaBrowserEntryViewModel(SambaDirectoryEntry entry)
+    {
+        Entry = entry;
+    }
+}
+
+public partial class MainViewModel : ViewModelBase
+{
+    private readonly ITranscodeBackend _backend;
+    private readonly IPlatformFileActions _fileActions;
+    private readonly IAppSettingsService _settingsService;
+    private readonly IThemeService? _themeService;
+
+    public PlatformCapabilities Capabilities => _backend.Capabilities;
+    public IWindowController? WindowController { get; set; }
+
+    [ObservableProperty]
+    private ObservableCollection<HardwareOption> _hardwareOptions = new();
+
+    [ObservableProperty]
+    private HardwareOption? _selectedHardware;
+
+    [ObservableProperty]
+    private string _gpuStatusText = "检测中...";
+
+    [ObservableProperty]
+    private bool _isGpuActive = false;
+
+    [ObservableProperty]
+    private VideoCodecType _selectedCodec = VideoCodecType.HEVC;
+
+    [ObservableProperty]
+    private ContainerFormat _selectedContainer = ContainerFormat.MP4;
+
+    [ObservableProperty]
+    private ResolutionPreset _selectedResolution = ResolutionPreset.Original;
+
+    [ObservableProperty]
+    private int _customLongEdge = 1920;
+
+    [ObservableProperty]
+    private int _qualityValue = 24;
+
+    [ObservableProperty]
+    private string _estimatedBitrate = "2.8 ~ 4.2 Mbps";
+
+    [ObservableProperty]
+    private string _qualityTierName = "平衡推荐 (黄金档)";
+
+    [ObservableProperty]
+    private string _qualityAdvice = "画质与体积的最佳平衡";
+
+    [ObservableProperty]
+    private bool _copyAudio = true;
+
+    [ObservableProperty]
+    private string _outputDirectory = string.Empty;
+
+    [ObservableProperty]
+    private bool _saveToSourceDirectory = true;
+
+    [ObservableProperty]
+    private bool _deleteSourceAfterConversion = false;
+
+    [ObservableProperty]
+    private string _outputDirectoryPlaceholder = "保存在各个视频源文件同级目录 (保持子文件夹结构)";
+
+    [ObservableProperty]
+    private ObservableCollection<TaskItemViewModel> _tasks = new();
+
+    [ObservableProperty]
+    private bool _isRunning = false;
+
+    [ObservableProperty]
+    private bool _isAllPaused = false;
+
+    [ObservableProperty]
+    private double _globalProgress = 0;
+
+    [ObservableProperty]
+    private string _globalSpeed = "0.0x";
+
+    [ObservableProperty]
+    private string _statusSummary = "等待添加视频文件或文件夹";
+
+    [ObservableProperty]
+    private string _ffmpegLocation = "自动检测中...";
+
+    [ObservableProperty]
+    private bool _isFFmpegAvailable = false;
+
+    [ObservableProperty]
+    private string _ffmpegVersion = string.Empty;
+
+    [ObservableProperty]
+    private string _ffmpegStatusColor = "#808A9D";
+
+    [ObservableProperty]
+    private string _ffmpegStatusBadge = "检测中...";
+
+    [ObservableProperty]
+    private string _platformBadgeText = "CORE .NET 10";
+
+    [ObservableProperty]
+    private bool _hasUpdate = false;
+
+    [ObservableProperty]
+    private bool _showUpdateBanner = false;
+
+    [ObservableProperty]
+    private string _latestVersion = string.Empty;
+
+    [ObservableProperty]
+    private bool _isDownloadingFFmpeg = false;
+
+    [ObservableProperty]
+    private double _ffmpegDownloadProgress = 0;
+
+    [ObservableProperty]
+    private string _ffmpegDownloadStatus = string.Empty;
+
+    [ObservableProperty]
+    private bool _isUploadingFiles = false;
+
+    [ObservableProperty]
+    private double _uploadProgress = 0;
+
+    [ObservableProperty]
+    private bool _isServerBrowserOpen = false;
+
+    [ObservableProperty]
+    private string _serverCurrentPath = string.Empty;
+
+    [ObservableProperty]
+    private string? _serverParentPath;
+
+    [ObservableProperty]
+    private ObservableCollection<string> _serverRootPaths = new();
+
+    [ObservableProperty]
+    private ObservableCollection<ServerBrowserEntryViewModel> _serverEntries = new();
+
+    // ================= MULTI-SERVER SAMBA STATE =================
+    [ObservableProperty]
+    private bool _isSambaBrowserOpen = false;
+
+    [ObservableProperty]
+    private bool _isSambaEditorOpen = false;
+
+    [ObservableProperty]
+    private bool _isSambaLoading = false;
+
+    [ObservableProperty]
+    private ObservableCollection<SambaServerConfig> _sambaServers = new();
+
+    [ObservableProperty]
+    private SambaServerConfig? _selectedSambaServer;
+
+    [ObservableProperty]
+    private string _sambaCurrentShare = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaCurrentPath = string.Empty;
+
+    [ObservableProperty]
+    private string? _sambaParentShare;
+
+    [ObservableProperty]
+    private string? _sambaParentPath;
+
+    [ObservableProperty]
+    private ObservableCollection<SambaBrowserEntryViewModel> _sambaEntries = new();
+
+    [ObservableProperty]
+    private string _sambaStatusMessage = "选择左侧已保存的 Samba 服务器，或点击“新增服务器”进行挂载";
+
+    [ObservableProperty]
+    private string _sambaEditingId = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditName = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditHost = string.Empty;
+
+    [ObservableProperty]
+    private int _sambaEditPort = 445;
+
+    [ObservableProperty]
+    private string _sambaEditShareName = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditBasePath = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditUsername = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditPassword = string.Empty;
+
+    [ObservableProperty]
+    private string _sambaEditDomain = string.Empty;
+
+    [ObservableProperty]
+    private bool _isDarkTheme;
+
+    [ObservableProperty]
+    private string _themeIcon = "🌙";
+
+    [ObservableProperty]
+    private string _themeText = "深色";
+
+    [ObservableProperty]
+    private string _themeToggleToolTip = "切换为暗色钛灰主题 (Dark Mode)";
+
+    public bool HasTasks => Tasks.Count > 0;
+    public bool IsCustomResolutionSelected => SelectedResolution == ResolutionPreset.Custom;
+    public bool CanGoServerParent => !string.IsNullOrWhiteSpace(ServerParentPath);
+    public bool CanGoSambaParent => SambaParentShare != null;
+    public bool CanImportCurrentSambaFolder => SelectedSambaServer != null && !string.IsNullOrWhiteSpace(SambaCurrentShare);
+    public string SambaBreadcrumbText => SelectedSambaServer == null
+        ? "未选择 Samba 服务器"
+        : string.IsNullOrWhiteSpace(SambaCurrentShare)
+            ? $"smb://{SelectedSambaServer.Host} (共享根目录列表)"
+            : string.IsNullOrWhiteSpace(SambaCurrentPath)
+                ? $"smb://{SelectedSambaServer.Host}/{SambaCurrentShare}"
+                : $"smb://{SelectedSambaServer.Host}/{SambaCurrentShare}/{SambaCurrentPath}";
+
+    public IReadOnlyList<VideoCodecType> AvailableCodecs { get; } = new[]
+    {
+        VideoCodecType.HEVC,
+        VideoCodecType.H264
+    };
+
+    public IReadOnlyList<ContainerFormat> AvailableContainers { get; } = new[]
+    {
+        ContainerFormat.MP4,
+        ContainerFormat.MKV
+    };
+
+    public IReadOnlyList<ResolutionPreset> AvailableResolutions { get; } = new[]
+    {
+        ResolutionPreset.Original,
+        ResolutionPreset.P2160_4K,
+        ResolutionPreset.P1440_2K,
+        ResolutionPreset.P1080_FHD,
+        ResolutionPreset.P720_HD,
+        ResolutionPreset.Custom
+    };
+
+    public MainViewModel(
+        ITranscodeBackend backend,
+        IPlatformFileActions fileActions,
+        IAppSettingsService settingsService,
+        IThemeService? themeService = null,
+        bool autoInitialize = true)
+    {
+        _backend = backend;
+        _fileActions = fileActions;
+        _settingsService = settingsService;
+        _themeService = themeService;
+
+        _backend.QueueSnapshotReceived += OnQueueSnapshotReceived;
+        _backend.TaskUpdated += OnTaskUpdated;
+        _backend.EngineStatusUpdated += OnEngineStatusUpdated;
+
+        LoadThemeSettings();
+        UpdateEstimatedBitrate();
+
+        if (autoInitialize)
+        {
+            _ = InitializeAsync();
+        }
+    }
+
+    public async Task InitializeAsync()
+    {
+        var status = await _backend.AutoDetectFFmpegAsync();
+        ApplyEngineStatus(status);
+
+        var snapshot = await _backend.GetQueueSnapshotAsync();
+        ApplyQueueSnapshot(snapshot);
+    }
+
+    private void OnQueueSnapshotReceived(QueueSnapshotDto snapshot) => RunOnUiThread(() => ApplyQueueSnapshot(snapshot));
+    private void OnTaskUpdated(TranscodeTaskDto dto) => RunOnUiThread(() => ApplyTaskDto(dto));
+    private void OnEngineStatusUpdated(EngineStatusDto status) => RunOnUiThread(() => ApplyEngineStatus(status));
+
+    private static void RunOnUiThread(Action action)
+    {
+        if (Application.Current == null || Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(action);
+        }
+    }
+
+    private void ApplyEngineStatus(EngineStatusDto status)
+    {
+        if (!string.IsNullOrWhiteSpace(status.PlatformRid))
+        {
+            PlatformBadgeText = $"CORE .NET 10 · {status.PlatformRid.ToUpperInvariant()}";
+        }
+
+        if (status.HardwareOptions.Count > 0 && HardwareOptions.Count == 0)
+        {
+            HardwareOptions = new ObservableCollection<HardwareOption>(status.HardwareOptions);
+            SelectedHardware = HardwareOptions.FirstOrDefault(x => x.IsDefault) ?? HardwareOptions.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(status.HardwareStatusSummary))
+            {
+                GpuStatusText = status.HardwareStatusSummary;
+            }
+            IsGpuActive = status.RecommendedVendor != HardwareVendor.CPU;
+        }
+
+        IsFFmpegAvailable = status.IsFFmpegAvailable;
+        FfmpegLocation = status.FfmpegLocation ?? "未检测到 FFmpeg";
+        FfmpegVersion = status.FfmpegVersion;
+        IsDownloadingFFmpeg = status.IsDownloadingFFmpeg;
+        FfmpegDownloadProgress = status.DownloadProgress;
+        FfmpegDownloadStatus = status.DownloadStatus;
+
+        if (status.HasUpdate && !string.IsNullOrWhiteSpace(status.LatestVersion))
+        {
+            LatestVersion = status.LatestVersion;
+            HasUpdate = true;
+            ShowUpdateBanner = true;
+        }
+
+        if (IsDownloadingFFmpeg)
+        {
+            FfmpegStatusColor = IsDarkTheme ? "#FBBF24" : "#D97706";
+            FfmpegStatusBadge = $"部署中 ({FfmpegDownloadProgress:F0}%)";
+        }
+        else if (IsFFmpegAvailable)
+        {
+            FfmpegStatusColor = IsDarkTheme ? "#34D399" : "#10B981";
+            FfmpegStatusBadge = !string.IsNullOrWhiteSpace(FfmpegVersion) ? $"就绪 ({FfmpegVersion})" : "已就绪";
+        }
+        else
+        {
+            FfmpegStatusColor = IsDarkTheme ? "#FBBF24" : "#D97706";
+            FfmpegStatusBadge = "下载中...";
+        }
+    }
+
+    private void ApplyQueueSnapshot(QueueSnapshotDto snapshot)
+    {
+        IsRunning = snapshot.IsRunning;
+        IsAllPaused = snapshot.IsAllPaused;
+        GlobalProgress = snapshot.GlobalProgress;
+        GlobalSpeed = snapshot.GlobalSpeed;
+        if (!string.IsNullOrWhiteSpace(snapshot.StatusSummary))
+        {
+            StatusSummary = snapshot.StatusSummary;
+        }
+
+        var existingById = Tasks.ToDictionary(t => t.Id);
+        var incomingIds = snapshot.Tasks.Select(t => t.Id).ToHashSet();
+
+        for (int i = Tasks.Count - 1; i >= 0; i--)
+        {
+            if (!incomingIds.Contains(Tasks[i].Id))
+            {
+                Tasks[i].RemoveRequested -= OnTaskRemoveRequested;
+                Tasks.RemoveAt(i);
+            }
+        }
+
+        foreach (var dto in snapshot.Tasks)
+        {
+            if (existingById.TryGetValue(dto.Id, out var existing))
+            {
+                existing.ApplyDto(dto);
+                existing.IsDarkTheme = IsDarkTheme;
+            }
+            else
+            {
+                var vm = new TaskItemViewModel(dto, _backend, _fileActions, Capabilities)
+                {
+                    IsDarkTheme = IsDarkTheme
+                };
+                vm.RemoveRequested += OnTaskRemoveRequested;
+                Tasks.Add(vm);
+            }
+        }
+
+        OnPropertyChanged(nameof(HasTasks));
+    }
+
+    private void ApplyTaskDto(TranscodeTaskDto dto)
+    {
+        var existing = Tasks.FirstOrDefault(t => t.Id == dto.Id);
+        if (existing != null)
+        {
+            existing.ApplyDto(dto);
+            existing.IsDarkTheme = IsDarkTheme;
+        }
+        if (Tasks.Count > 0)
+        {
+            GlobalProgress = Math.Clamp(Tasks.Sum(t => t.Progress) / Tasks.Count, 0, 100);
+        }
+        GlobalSpeed = dto.Speed;
+    }
+
+    private void LoadThemeSettings()
+    {
+        var settings = _settingsService.LoadSettings();
+        bool isDark = string.Equals(settings.Theme, "Dark", StringComparison.OrdinalIgnoreCase);
+        ApplyTheme(isDark, save: false);
+
+        SaveToSourceDirectory = settings.SaveToSourceDirectory;
+        DeleteSourceAfterConversion = settings.DeleteSourceAfterConversion;
+        OutputDirectory = settings.OutputDirectory ?? string.Empty;
+        OutputDirectoryPlaceholder = SaveToSourceDirectory
+            ? "保存在各个视频源文件同级目录 (保持子文件夹结构)"
+            : "请输入或浏览自定义输出目录";
+    }
+
+    [RelayCommand]
+    public void ToggleTheme()
+    {
+        ApplyTheme(!IsDarkTheme, save: true);
+    }
+
+    public void ApplyTheme(bool isDark, bool save)
+    {
+        IsDarkTheme = isDark;
+        ThemeIcon = isDark ? "☀️" : "🌙";
+        ThemeText = isDark ? "浅色" : "深色";
+        ThemeToggleToolTip = isDark ? "切换为明亮科技主题 (Light Mode)" : "切换为暗色钛灰主题 (Dark Mode)";
+
+        _themeService?.ApplyTheme(isDark);
+        if (Application.Current != null)
+        {
+            Application.Current.RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        }
+
+        if (IsFFmpegAvailable)
+        {
+            FfmpegStatusColor = isDark ? "#34D399" : "#10B981";
+        }
+        else if (IsDownloadingFFmpeg)
+        {
+            FfmpegStatusColor = isDark ? "#FBBF24" : "#D97706";
+        }
+
+        foreach (var task in Tasks)
+        {
+            task.IsDarkTheme = isDark;
+        }
+
+        if (save)
+        {
+            SaveCurrentSettings();
+        }
+    }
+
+    public void SaveCurrentSettings()
+    {
+        var existing = _settingsService.LoadSettings();
+        _settingsService.SaveSettings(new AppSettings
+        {
+            Theme = IsDarkTheme ? "Dark" : "Light",
+            SaveToSourceDirectory = SaveToSourceDirectory,
+            DeleteSourceAfterConversion = DeleteSourceAfterConversion,
+            OutputDirectory = OutputDirectory,
+            SambaServers = existing.SambaServers ?? new List<SambaServerConfig>()
+        });
+    }
+
+    private ConversionProfile BuildCurrentProfile() => new()
+    {
+        Codec = SelectedCodec,
+        Container = SelectedContainer,
+        Resolution = SelectedResolution,
+        CustomLongEdge = CustomLongEdge,
+        Acceleration = SelectedHardware?.Vendor ?? HardwareVendor.Auto,
+        Quality = QualityValue,
+        CopyAudio = CopyAudio,
+        OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory
+    };
+
+    partial void OnSaveToSourceDirectoryChanged(bool value)
+    {
+        OutputDirectoryPlaceholder = value
+            ? "保存在各个视频源文件同级目录 (保持子文件夹结构)"
+            : "请输入或浏览自定义输出目录";
+
+        if (value)
+        {
+            OutputDirectory = string.Empty;
+        }
+
+        _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+        SaveCurrentSettings();
+    }
+
+    partial void OnOutputDirectoryChanged(string value)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && SaveToSourceDirectory)
+        {
+            SaveToSourceDirectory = false;
+        }
+        else
+        {
+            _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+            SaveCurrentSettings();
+        }
+    }
+
+    partial void OnDeleteSourceAfterConversionChanged(bool value) => SaveCurrentSettings();
+
+    partial void OnSelectedContainerChanged(ContainerFormat value)
+    {
+        _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+    }
+
+    [RelayCommand]
+    public void UseSourceDirectory()
+    {
+        OutputDirectory = string.Empty;
+        SaveToSourceDirectory = true;
+    }
+
+    partial void OnQualityValueChanged(int value) => UpdateEstimatedBitrate();
+    partial void OnSelectedCodecChanged(VideoCodecType value) => UpdateEstimatedBitrate();
+
+    partial void OnSelectedResolutionChanged(ResolutionPreset value)
+    {
+        OnPropertyChanged(nameof(IsCustomResolutionSelected));
+        UpdateEstimatedBitrate();
+    }
+
+    partial void OnCustomLongEdgeChanged(int value)
+    {
+        if (SelectedResolution == ResolutionPreset.Custom)
+        {
+            UpdateEstimatedBitrate();
+        }
+    }
+
+    [RelayCommand]
+    public void SetQualityPreset(string valueStr)
+    {
+        if (int.TryParse(valueStr, out int val))
+        {
+            QualityValue = Math.Clamp(val, 16, 36);
+        }
+    }
+
+    public void UpdateEstimatedBitrate()
+    {
+        int crf = QualityValue;
+        double baseKbps = 4800.0;
+        double exponent = (23 - crf) / 6.0;
+        double kbps = baseKbps * Math.Pow(2.0, exponent);
+
+        if (SelectedCodec == VideoCodecType.HEVC)
+        {
+            kbps *= 0.65;
+        }
+
+        double resFactor = SelectedResolution switch
+        {
+            ResolutionPreset.P2160_4K => 3.5,
+            ResolutionPreset.P1440_2K => 1.85,
+            ResolutionPreset.P1080_FHD => 1.0,
+            ResolutionPreset.P720_HD => 0.55,
+            ResolutionPreset.Custom => Math.Clamp((CustomLongEdge * CustomLongEdge) / (1920.0 * 1080.0), 0.25, 4.0),
+            _ => 1.0
+        };
+        kbps *= resFactor;
+
+        double minKbps = kbps * 0.85;
+        double maxKbps = kbps * 1.25;
+
+        EstimatedBitrate = maxKbps >= 1000
+            ? $"{minKbps / 1000.0:F1} ~ {maxKbps / 1000.0:F1} Mbps"
+            : $"{minKbps:F0} ~ {maxKbps:F0} kbps";
+
+        if (crf <= 18)
+        {
+            QualityTierName = "超高画质 / 视觉无损";
+            QualityAdvice = "母带级高码率，细节极致纯净";
+        }
+        else if (crf <= 21)
+        {
+            QualityTierName = "优质高保真";
+            QualityAdvice = "细节极为丰富，适合影视收藏";
+        }
+        else if (crf <= 24)
+        {
+            QualityTierName = "平衡推荐 (黄金档)";
+            QualityAdvice = "画质与体积的最佳黄金平衡";
+        }
+        else if (crf <= 28)
+        {
+            QualityTierName = "高效压缩";
+            QualityAdvice = "体积大幅削减，适合网络分享";
+        }
+        else if (crf <= 31)
+        {
+            QualityTierName = "轻量节约";
+            QualityAdvice = "超低占用，适合网盘备份存储";
+        }
+        else
+        {
+            QualityTierName = "极限微缩";
+            QualityAdvice = "极致精简体积，适合低带宽传输";
+        }
+    }
+
+    partial void OnSelectedHardwareChanged(HardwareOption? value)
+    {
+        if (value == null) return;
+        IsGpuActive = value.Vendor != HardwareVendor.CPU;
+        GpuStatusText = value.Vendor == HardwareVendor.Auto
+            ? "智能自适应加速引擎"
+            : $"已手动选定: {value.DisplayName}";
+    }
+
+    [RelayCommand]
+    public void DismissUpdateBanner() => ShowUpdateBanner = false;
+
+    [RelayCommand]
+    public async Task UpgradeFFmpegAsync()
+    {
+        ShowUpdateBanner = false;
+        var status = await _backend.UpgradeFFmpegAsync();
+        ApplyEngineStatus(status);
+    }
+
+    [RelayCommand]
+    public async Task AutoDetectFFmpegAsync()
+    {
+        var status = await _backend.AutoDetectFFmpegAsync();
+        ApplyEngineStatus(status);
+    }
+
+    [RelayCommand]
+    public async Task PickFilesAsync()
+    {
+        var picked = await _fileActions.PickVideoFilesAsync();
+        if (picked.Count == 0) return;
+
+        var localPaths = picked.Where(f => !string.IsNullOrWhiteSpace(f.LocalPath)).Select(f => f.LocalPath!).ToList();
+        if (localPaths.Count > 0 && Capabilities.SupportsLocalFilePaths)
+        {
+            await AddVideoFilesAsync(localPaths);
+            return;
+        }
+
+        // Browser WASM upload path (Mode C)
+        IsUploadingFiles = true;
+        UploadProgress = 0;
+        StatusSummary = $"正在上传 {picked.Count} 个视频到转码服务器...";
+        try
+        {
+            var progress = new Progress<double>(p => UploadProgress = p);
+            var snapshot = await _backend.AddUploadedFilesAsync(picked, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, progress);
+            ApplyQueueSnapshot(snapshot);
+        }
+        finally
+        {
+            IsUploadingFiles = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task PickFolderAsync()
+    {
+        if (!Capabilities.SupportsFolderPicker) return;
+        var folders = await _fileActions.PickLocalFoldersAsync();
+        if (folders.Count > 0)
+        {
+            await AddVideoFilesAsync(folders);
+        }
+    }
+
+    [RelayCommand]
+    public async Task PickOutputFolderAsync()
+    {
+        var dir = await _fileActions.PickOutputDirectoryAsync();
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            OutputDirectory = dir;
+            SaveToSourceDirectory = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task PickCustomFFmpegAsync()
+    {
+        if (!Capabilities.SupportsCustomFFmpegPicker) return;
+        var path = await _fileActions.PickFFmpegExecutableAsync();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            await SetCustomFFmpegPathAsync(path);
+        }
+    }
+
+    public async Task SetCustomFFmpegPathAsync(string path)
+    {
+        var status = await _backend.SetCustomFFmpegPathAsync(path);
+        ApplyEngineStatus(status);
+    }
+
+    public async Task AddVideoFilesAsync(IEnumerable<string> paths)
+    {
+        var snapshot = await _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+        ApplyQueueSnapshot(snapshot);
+    }
+
+    // ================= MODE C: SERVER DIRECTORY BROWSER =================
+    [RelayCommand]
+    public async Task OpenServerBrowserAsync()
+    {
+        IsServerBrowserOpen = true;
+        await NavigateServerDirectoryAsync(string.IsNullOrWhiteSpace(ServerCurrentPath) ? null : ServerCurrentPath);
+    }
+
+    [RelayCommand]
+    public void CloseServerBrowser() => IsServerBrowserOpen = false;
+
+    [RelayCommand]
+    public async Task NavigateServerDirectoryAsync(string? path)
+    {
+        var listing = await _backend.BrowseServerDirectoryAsync(path);
+        ServerCurrentPath = listing.CurrentPath;
+        ServerParentPath = listing.ParentPath;
+        OnPropertyChanged(nameof(CanGoServerParent));
+
+        ServerRootPaths = new ObservableCollection<string>(listing.RootPaths);
+        ServerEntries = new ObservableCollection<ServerBrowserEntryViewModel>(
+            listing.Entries.Select(e => new ServerBrowserEntryViewModel(e)));
+    }
+
+    [RelayCommand]
+    public async Task NavigateServerParentAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(ServerParentPath))
+        {
+            await NavigateServerDirectoryAsync(ServerParentPath);
+        }
+    }
+
+    [RelayCommand]
+    public async Task OpenServerEntryAsync(ServerBrowserEntryViewModel? entry)
+    {
+        if (entry == null) return;
+        if (entry.IsDirectory)
+        {
+            await NavigateServerDirectoryAsync(entry.FullPath);
+        }
+        else
+        {
+            entry.IsSelected = !entry.IsSelected;
+        }
+    }
+
+    [RelayCommand]
+    public async Task AddSelectedServerEntriesAsync()
+    {
+        var selected = ServerEntries.Where(e => e.IsSelected).Select(e => e.FullPath).ToList();
+        if (selected.Count == 0 && !string.IsNullOrWhiteSpace(ServerCurrentPath))
+        {
+            // If user selected nothing explicitly, ignore
+            return;
+        }
+
+        IsServerBrowserOpen = false;
+        var snapshot = await _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+        ApplyQueueSnapshot(snapshot);
+    }
+
+    [RelayCommand]
+    public async Task ImportCurrentServerFolderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(ServerCurrentPath)) return;
+        IsServerBrowserOpen = false;
+        var snapshot = await _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+        ApplyQueueSnapshot(snapshot);
+    }
+
+    // ================= MULTI-SERVER SAMBA MANAGER & BROWSER =================
+    [RelayCommand]
+    public async Task OpenSambaBrowserAsync()
+    {
+        IsSambaBrowserOpen = true;
+        await LoadSambaServersAsync();
+        if (SambaServers.Count == 0)
+        {
+            StartNewSambaServer();
+        }
+        else if (SelectedSambaServer == null)
+        {
+            await SelectSambaServerAsync(SambaServers[0]);
+        }
+    }
+
+    [RelayCommand]
+    public void CloseSambaBrowser() => IsSambaBrowserOpen = false;
+
+    public async Task LoadSambaServersAsync()
+    {
+        var servers = await _backend.GetSambaServersAsync();
+        string? prevId = SelectedSambaServer?.Id;
+        SambaServers = new ObservableCollection<SambaServerConfig>(servers);
+        if (!string.IsNullOrEmpty(prevId))
+        {
+            SelectedSambaServer = SambaServers.FirstOrDefault(s => s.Id == prevId);
+        }
+    }
+
+    [RelayCommand]
+    public void StartNewSambaServer()
+    {
+        SambaEditingId = string.Empty;
+        SambaEditName = string.Empty;
+        SambaEditHost = string.Empty;
+        SambaEditPort = 445;
+        SambaEditShareName = string.Empty;
+        SambaEditBasePath = string.Empty;
+        SambaEditUsername = string.Empty;
+        SambaEditPassword = string.Empty;
+        SambaEditDomain = string.Empty;
+        IsSambaEditorOpen = true;
+        SambaStatusMessage = "请填写 Samba 服务器信息（共享名留空可自动浏览全部共享目录）";
+    }
+
+    [RelayCommand]
+    public void EditSambaServer(SambaServerConfig? server)
+    {
+        if (server == null) return;
+        SambaEditingId = server.Id;
+        SambaEditName = server.Name;
+        SambaEditHost = server.Host;
+        SambaEditPort = server.Port <= 0 ? 445 : server.Port;
+        SambaEditShareName = server.ShareName;
+        SambaEditBasePath = server.BasePath;
+        SambaEditUsername = server.Username;
+        SambaEditPassword = server.Password;
+        SambaEditDomain = server.Domain;
+        IsSambaEditorOpen = true;
+        SambaStatusMessage = $"正在编辑服务器: {server.Name}";
+    }
+
+    [RelayCommand]
+    public void CancelSambaEdit() => IsSambaEditorOpen = false;
+
+    private SambaServerConfig BuildEditedSambaConfig() => new()
+    {
+        Id = string.IsNullOrWhiteSpace(SambaEditingId) ? Guid.NewGuid().ToString("N") : SambaEditingId,
+        Name = string.IsNullOrWhiteSpace(SambaEditName) ? SambaEditHost.Trim() : SambaEditName.Trim(),
+        Host = SambaEditHost.Trim(),
+        Port = SambaEditPort <= 0 ? 445 : SambaEditPort,
+        ShareName = SambaEditShareName.Trim(),
+        BasePath = SambaEditBasePath.Trim(),
+        Username = SambaEditUsername.Trim(),
+        Password = SambaEditPassword,
+        Domain = SambaEditDomain.Trim()
+    };
+
+    [RelayCommand]
+    public async Task TestSambaServerAsync()
+    {
+        var cfg = BuildEditedSambaConfig();
+        if (string.IsNullOrWhiteSpace(cfg.Host))
+        {
+            SambaStatusMessage = "请先填写主机地址 / IP";
+            return;
+        }
+
+        IsSambaLoading = true;
+        SambaStatusMessage = $"正在测试连接 {cfg.Host}...";
+        try
+        {
+            var result = await _backend.TestSambaConnectionAsync(cfg);
+            SambaStatusMessage = result.Message;
+        }
+        catch (Exception ex)
+        {
+            SambaStatusMessage = $"连接测试失败: {ex.Message}";
+        }
+        finally
+        {
+            IsSambaLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task SaveSambaServerAsync()
+    {
+        var cfg = BuildEditedSambaConfig();
+        if (string.IsNullOrWhiteSpace(cfg.Host))
+        {
+            SambaStatusMessage = "请先填写主机地址 / IP";
+            return;
+        }
+
+        IsSambaLoading = true;
+        try
+        {
+            var saved = await _backend.SaveSambaServerAsync(cfg);
+            await LoadSambaServersAsync();
+            IsSambaEditorOpen = false;
+            await SelectSambaServerAsync(SambaServers.FirstOrDefault(s => s.Id == saved.Id) ?? saved);
+        }
+        catch (Exception ex)
+        {
+            SambaStatusMessage = $"保存失败: {ex.Message}";
+        }
+        finally
+        {
+            IsSambaLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task DeleteSambaServerAsync(SambaServerConfig? server)
+    {
+        if (server == null) return;
+        await _backend.DeleteSambaServerAsync(server.Id);
+        if (SelectedSambaServer?.Id == server.Id)
+        {
+            SelectedSambaServer = null;
+            SambaEntries.Clear();
+            SambaCurrentShare = string.Empty;
+            SambaCurrentPath = string.Empty;
+            OnPropertyChanged(nameof(SambaBreadcrumbText));
+            OnPropertyChanged(nameof(CanImportCurrentSambaFolder));
+        }
+        await LoadSambaServersAsync();
+        SambaStatusMessage = $"已移除服务器: {server.Name}";
+    }
+
+    [RelayCommand]
+    public async Task SelectSambaServerAsync(SambaServerConfig? server)
+    {
+        if (server == null) return;
+        SelectedSambaServer = server;
+        IsSambaEditorOpen = false;
+        await NavigateSambaDirectoryAsync(server.Id, server.ShareName, server.BasePath);
+    }
+
+    [RelayCommand]
+    public async Task RefreshSambaDirectoryAsync()
+    {
+        if (SelectedSambaServer == null) return;
+        await NavigateSambaDirectoryAsync(SelectedSambaServer.Id, SambaCurrentShare, SambaCurrentPath);
+    }
+
+    public async Task NavigateSambaDirectoryAsync(string serverId, string? shareName, string? relativePath)
+    {
+        IsSambaLoading = true;
+        SambaStatusMessage = "正在读取 Samba 共享目录...";
+        try
+        {
+            var listing = await _backend.BrowseSambaDirectoryAsync(serverId, shareName, relativePath);
+            SambaCurrentShare = listing.ShareName;
+            SambaCurrentPath = listing.CurrentPath;
+            SambaParentShare = listing.ParentShareName;
+            SambaParentPath = listing.ParentPath;
+            SambaEntries = new ObservableCollection<SambaBrowserEntryViewModel>(
+                listing.Entries.Select(e => new SambaBrowserEntryViewModel(e)));
+
+            OnPropertyChanged(nameof(CanGoSambaParent));
+            OnPropertyChanged(nameof(CanImportCurrentSambaFolder));
+            OnPropertyChanged(nameof(SambaBreadcrumbText));
+            SambaStatusMessage = $"已加载 {SambaEntries.Count} 个条目";
+        }
+        catch (Exception ex)
+        {
+            SambaEntries.Clear();
+            SambaStatusMessage = $"读取失败: {ex.Message}";
+        }
+        finally
+        {
+            IsSambaLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task NavigateSambaParentAsync()
+    {
+        if (SelectedSambaServer == null || SambaParentShare == null) return;
+        await NavigateSambaDirectoryAsync(SelectedSambaServer.Id, SambaParentShare, SambaParentPath);
+    }
+
+    [RelayCommand]
+    public async Task OpenSambaEntryAsync(SambaBrowserEntryViewModel? entry)
+    {
+        if (entry == null || SelectedSambaServer == null) return;
+        if (entry.IsDirectory || entry.IsShare)
+        {
+            await NavigateSambaDirectoryAsync(SelectedSambaServer.Id, entry.ShareName, entry.RelativePath);
+        }
+        else
+        {
+            entry.IsSelected = !entry.IsSelected;
+        }
+    }
+
+    [RelayCommand]
+    public async Task AddSelectedSambaEntriesAsync()
+    {
+        if (SelectedSambaServer == null) return;
+        var selected = SambaEntries.Where(e => e.IsSelected && e.CanSelect).ToList();
+        if (selected.Count == 0)
+        {
+            SambaStatusMessage = "请先勾选要添加的视频文件或文件夹";
+            return;
+        }
+
+        string share = string.IsNullOrWhiteSpace(SambaCurrentShare) ? selected[0].ShareName : SambaCurrentShare;
+        IsSambaLoading = true;
+        SambaStatusMessage = $"正在扫描所选 {selected.Count} 个 Samba 条目...";
+        try
+        {
+            var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
+            {
+                ServerId = SelectedSambaServer.Id,
+                ShareName = share,
+                Paths = selected.Select(s => s.RelativePath).ToList(),
+                Profile = BuildCurrentProfile(),
+                SaveToSourceDirectory = SaveToSourceDirectory,
+                OutputDirectory = OutputDirectory
+            });
+            ApplyQueueSnapshot(snapshot);
+            IsSambaBrowserOpen = false;
+        }
+        catch (Exception ex)
+        {
+            SambaStatusMessage = $"添加失败: {ex.Message}";
+        }
+        finally
+        {
+            IsSambaLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task ImportCurrentSambaFolderAsync()
+    {
+        if (SelectedSambaServer == null || string.IsNullOrWhiteSpace(SambaCurrentShare)) return;
+        IsSambaLoading = true;
+        SambaStatusMessage = "正在递归扫描当前 Samba 目录中的视频文件...";
+        try
+        {
+            var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
+            {
+                ServerId = SelectedSambaServer.Id,
+                ShareName = SambaCurrentShare,
+                Paths = new List<string> { SambaCurrentPath },
+                Profile = BuildCurrentProfile(),
+                SaveToSourceDirectory = SaveToSourceDirectory,
+                OutputDirectory = OutputDirectory
+            });
+            ApplyQueueSnapshot(snapshot);
+            IsSambaBrowserOpen = false;
+        }
+        catch (Exception ex)
+        {
+            SambaStatusMessage = $"导入失败: {ex.Message}";
+        }
+        finally
+        {
+            IsSambaLoading = false;
+        }
+    }
+
+    private void OnTaskRemoveRequested(TaskItemViewModel task)
+    {
+        task.RemoveRequested -= OnTaskRemoveRequested;
+        Tasks.Remove(task);
+        OnPropertyChanged(nameof(HasTasks));
+    }
+
+    [RelayCommand]
+    public async Task StartAllAsync()
+    {
+        await _backend.StartAllAsync(new StartQueueRequest
+        {
+            Profile = BuildCurrentProfile(),
+            DeleteSourceAfterConversion = DeleteSourceAfterConversion,
+            SaveToSourceDirectory = SaveToSourceDirectory,
+            OutputDirectory = OutputDirectory
+        });
+    }
+
+    [RelayCommand]
+    public Task PauseAllAsync() => _backend.PauseAllAsync();
+
+    [RelayCommand]
+    public Task ResumeAllAsync() => _backend.ResumeAllAsync();
+
+    [RelayCommand]
+    public Task CancelAllAsync() => _backend.CancelAllAsync();
+
+    [RelayCommand]
+    public Task ClearCompletedAsync() => _backend.ClearCompletedAsync();
+
+    [RelayCommand]
+    public Task ClearAllAsync() => _backend.ClearAllAsync();
+
+    [RelayCommand]
+    public void MinimizeWindow() => WindowController?.Minimize();
+
+    [RelayCommand]
+    public void ToggleMaximizeWindow() => WindowController?.ToggleMaximize();
+
+    [RelayCommand]
+    public void CloseWindow()
+    {
+        if (IsRunning)
+        {
+            _ = CancelAllAsync();
+        }
+        WindowController?.Close();
+    }
+
+    public static string GetResolutionDescription(ResolutionPreset preset, int custom) => preset switch
+    {
+        ResolutionPreset.Original => "保持原始尺寸",
+        ResolutionPreset.P2160_4K => "最长边 4K (3840px)",
+        ResolutionPreset.P1440_2K => "最长边 2K (2560px)",
+        ResolutionPreset.P1080_FHD => "最长边 1080P (1920px)",
+        ResolutionPreset.P720_HD => "最长边 720P (1280px)",
+        ResolutionPreset.Custom => $"最长边 {custom}px",
+        _ => "保持原始"
+    };
+}

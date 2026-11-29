@@ -1,0 +1,19 @@
+using System.Collections.Generic;
+using VideoConverter.Models;
+
+namespace VideoConverter.Services;
+
+public class AppSettings
+{
+    public string Theme { get; set; } = "Light";
+    public bool SaveToSourceDirectory { get; set; } = true;
+    public bool DeleteSourceAfterConversion { get; set; } = false;
+    public string OutputDirectory { get; set; } = string.Empty;
+    public List<SambaServerConfig> SambaServers { get; set; } = new();
+}
+
+public interface IAppSettingsService
+{
+    AppSettings LoadSettings();
+    void SaveSettings(AppSettings settings);
+}

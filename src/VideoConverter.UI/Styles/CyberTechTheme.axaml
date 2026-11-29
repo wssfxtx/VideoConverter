@@ -1,0 +1,90 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Cyber Card Style (Elevated Surface with Theme-Aware Slate Border) -->
+    <Style Selector="Border.cyber-card">
+        <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="14" />
+        <Setter Property="BoxShadow" Value="0 1 3 0 #12000000" />
+    </Style>
+
+    <Style Selector="Border.cyber-card:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource CardBorderHoverBrush}" />
+    </Style>
+
+    <!-- Cyber Action Button (Theme-Aware Cyan / Azure) -->
+    <Style Selector="Button.cyber-btn-cyan">
+        <Setter Property="Background" Value="{DynamicResource AccentCyanBgBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentCyanBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentCyanBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="14,8" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.cyber-btn-cyan:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentCyanBrush}" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentCyanBrush}" />
+    </Style>
+
+    <!-- Cyber Action Button (Emerald / Mint Green - Start) -->
+    <Style Selector="Button.cyber-btn-green">
+        <Setter Property="Background" Value="{DynamicResource AccentGreenBrush}" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentGreenDarkBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Padding" Value="18,10" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.cyber-btn-green:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentGreenDarkBrush}" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentGreenDarkBrush}" />
+    </Style>
+
+    <!-- Cyber Window Title Bar Buttons -->
+    <Style Selector="Button.cyber-win-btn">
+        <Setter Property="Width" Value="42" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource WinBtnTextBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.cyber-win-btn:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource WinBtnHoverBgBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <Style Selector="Button.cyber-win-close:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentRedBrush}" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- Theme Toggle Pill Button in Title Bar -->
+    <Style Selector="Button.theme-toggle-btn">
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Padding" Value="10,2" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Background" Value="{DynamicResource PillBgBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource PillBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.theme-toggle-btn:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentCyanBgBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentCyanBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentCyanBrush}" />
+    </Style>
+</Styles>

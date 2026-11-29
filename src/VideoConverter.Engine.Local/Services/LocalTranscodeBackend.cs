@@ -1,0 +1,1260 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using VideoConverter.Models;
+
+namespace VideoConverter.Services;
+
+public class LocalTranscodeBackend : ITranscodeBackend
+{
+    private readonly IHardwareDetectionService _hardwareService;
+    private readonly IFFmpegService _ffmpegService;
+    private readonly IFileDiscoveryService _fileDiscoveryService;
+    private readonly IProcessSuspendService _suspendService;
+    private readonly IFFmpegUpdateService _updateService;
+    private readonly ISambaService _sambaService;
+    private readonly IAppSettingsService _settingsService;
+    private readonly List<string> _allowedMediaRoots;
+
+    private readonly object _tasksLock = new();
+    private readonly List<TranscodeTaskDto> _tasks = new();
+    private readonly ConcurrentDictionary<string, Process> _activeProcesses = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _taskCtsMap = new();
+
+    private CancellationTokenSource? _queueCts;
+    private bool _isRunning;
+    private bool _isAllPaused;
+    private double _globalProgress;
+    private string _globalSpeed = "0.0x";
+    private string _statusSummary = "等待添加视频文件或文件夹";
+    private EngineStatusDto _engineStatus = new();
+    private int _isDownloadingFlag;
+
+    public PlatformCapabilities Capabilities { get; }
+
+    public event Action<QueueSnapshotDto>? QueueSnapshotReceived;
+    public event Action<TranscodeTaskDto>? TaskUpdated;
+    public event Action<EngineStatusDto>? EngineStatusUpdated;
+
+    public LocalTranscodeBackend(
+        IHardwareDetectionService hardwareService,
+        IFFmpegService ffmpegService,
+        IFileDiscoveryService fileDiscoveryService,
+        IProcessSuspendService suspendService,
+        IFFmpegUpdateService updateService,
+        PlatformCapabilities? capabilities = null,
+        IEnumerable<string>? allowedMediaRoots = null,
+        ISambaService? sambaService = null,
+        IAppSettingsService? settingsService = null)
+    {
+        _hardwareService = hardwareService;
+        _ffmpegService = ffmpegService;
+        _fileDiscoveryService = fileDiscoveryService;
+        _suspendService = suspendService;
+        _updateService = updateService;
+        _sambaService = sambaService ?? new SambaService(fileDiscoveryService);
+        _settingsService = settingsService ?? new AppSettingsService();
+
+        Capabilities = capabilities ?? new PlatformCapabilities
+        {
+            SupportsLocalFilePaths = true,
+            SupportsFolderPicker = true,
+            SupportsLocalFolderOpen = OperatingSystem.IsWindows(),
+            SupportsCustomFFmpegPicker = true,
+            SupportsBrowserUpload = false,
+            SupportsServerDirectoryBrowser = false,
+            SupportsDownloadOutput = false,
+            SupportsWindowChrome = true,
+            SupportsSamba = true,
+            PlatformLabel = RuntimeInformation.OSDescription
+        };
+
+        _allowedMediaRoots = (allowedMediaRoots ?? GetDefaultMediaRoots())
+            .Where(d => !string.IsNullOrWhiteSpace(d))
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static IEnumerable<string> GetDefaultMediaRoots()
+    {
+        string? envRoots = Environment.GetEnvironmentVariable("VIDEOCONVERTER_MEDIA_ROOTS");
+        if (!string.IsNullOrWhiteSpace(envRoots))
+        {
+            return envRoots.Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var roots = new List<string>();
+            if (Directory.Exists("/data")) roots.Add("/data");
+            if (Directory.Exists("/media")) roots.Add("/media");
+            if (roots.Count == 0) roots.Add(AppContext.BaseDirectory);
+            return roots;
+        }
+
+        return new[] { Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), AppContext.BaseDirectory };
+    }
+
+    public Task<EngineStatusDto> GetEngineStatusAsync(CancellationToken ct = default)
+    {
+        var hw = _hardwareService.DetectHardware();
+        _engineStatus.OperatingSystem = RuntimeInformation.OSDescription;
+        _engineStatus.Architecture = RuntimeInformation.OSArchitecture.ToString();
+        _engineStatus.PlatformRid = FFmpegService.GetCurrentPlatformRid();
+        _engineStatus.HardwareOptions = hw.Options;
+        _engineStatus.RecommendedVendor = hw.RecommendedVendor;
+        _engineStatus.HardwareStatusSummary = hw.StatusSummary;
+        return Task.FromResult(CloneEngineStatus(_engineStatus));
+    }
+
+    public async Task<EngineStatusDto> AutoDetectFFmpegAsync(CancellationToken ct = default)
+    {
+        var hw = _hardwareService.DetectHardware();
+        _engineStatus.OperatingSystem = RuntimeInformation.OSDescription;
+        _engineStatus.Architecture = RuntimeInformation.OSArchitecture.ToString();
+        _engineStatus.PlatformRid = FFmpegService.GetCurrentPlatformRid();
+        _engineStatus.HardwareOptions = hw.Options;
+        _engineStatus.RecommendedVendor = hw.RecommendedVendor;
+        _engineStatus.HardwareStatusSummary = hw.StatusSummary;
+
+        string? found = _ffmpegService.FindFFmpeg();
+        if (found != null && File.Exists(found))
+        {
+            found = await _updateService.EnsureNativeLibrariesAsync(found, ct);
+            _engineStatus.FfmpegLocation = found;
+            _engineStatus.IsFFmpegAvailable = true;
+            string? version = await _ffmpegService.GetFFmpegVersionAsync(found, ct);
+            _engineStatus.FfmpegVersion = !string.IsNullOrWhiteSpace(version) ? $"v{version}" : "已就绪";
+            NotifyEngineStatus();
+
+            _ = CheckForUpdateBackgroundAsync();
+        }
+        else
+        {
+            _engineStatus.IsFFmpegAvailable = false;
+            _engineStatus.FfmpegLocation = "未检测到 FFmpeg (正在按系统自动下载...)";
+            _engineStatus.FfmpegVersion = string.Empty;
+            NotifyEngineStatus();
+
+            _ = AutoDownloadMissingFFmpegAsync();
+        }
+
+        return CloneEngineStatus(_engineStatus);
+    }
+
+    public async Task<EngineStatusDto> SetCustomFFmpegPathAsync(string path, CancellationToken ct = default)
+    {
+        if (File.Exists(path))
+        {
+            _ffmpegService.CustomFFmpegPath = path;
+        }
+        return await AutoDetectFFmpegAsync(ct);
+    }
+
+    public async Task<EngineStatusDto> UpgradeFFmpegAsync(CancellationToken ct = default)
+    {
+        await DownloadAndInstallFFmpegInternalAsync("正在按当前系统架构更新 FFmpeg 核心与链接库...", ct);
+        return CloneEngineStatus(_engineStatus);
+    }
+
+    private async Task AutoDownloadMissingFFmpegAsync()
+    {
+        var pkg = _updateService.GetPlatformPackageInfo();
+        await DownloadAndInstallFFmpegInternalAsync(
+            $"未检测到 FFmpeg，正在为 {pkg.PlatformRid} 自动下载转码核心与运行库...",
+            CancellationToken.None);
+    }
+
+    private async Task DownloadAndInstallFFmpegInternalAsync(string initialStatus, CancellationToken ct)
+    {
+        if (Interlocked.CompareExchange(ref _isDownloadingFlag, 1, 0) != 0) return;
+
+        var pkg = _updateService.GetPlatformPackageInfo();
+        _engineStatus.IsDownloadingFFmpeg = true;
+        _engineStatus.DownloadProgress = 0;
+        _engineStatus.DownloadStatus = initialStatus;
+        NotifyEngineStatus();
+
+        try
+        {
+            string targetDir = ResolveWritableFFmpegInstallDir(pkg.PlatformRid);
+            var progress = new Progress<double>(p =>
+            {
+                _engineStatus.DownloadProgress = p;
+                _engineStatus.DownloadStatus = p >= 92.0
+                    ? $"正在解压并配置 {pkg.PlatformRid} 核心与动态链接库... ({p:F0}%)"
+                    : $"正在下载 {pkg.PlatformRid} FFmpeg 运行包... ({p:F0}%)";
+                NotifyEngineStatus();
+            });
+
+            string installedExe = await _updateService.DownloadAndInstallFFmpegAsync(targetDir, progress, ct);
+            _ffmpegService.CustomFFmpegPath = installedExe;
+
+            _engineStatus.IsDownloadingFFmpeg = false;
+            _engineStatus.DownloadProgress = 100;
+            _engineStatus.DownloadStatus = "下载与部署完成";
+            await AutoDetectFFmpegAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            _engineStatus.IsDownloadingFFmpeg = false;
+            _engineStatus.DownloadStatus = $"FFmpeg 自动部署失败: {ex.Message}";
+            NotifyEngineStatus();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isDownloadingFlag, 0);
+        }
+    }
+
+    private static string ResolveWritableFFmpegInstallDir(string rid)
+    {
+        string preferred = Path.Combine(AppContext.BaseDirectory, "ffmpeg", rid);
+        try
+        {
+            Directory.CreateDirectory(preferred);
+            string probe = Path.Combine(preferred, $".write_{Guid.NewGuid():N}");
+            File.WriteAllText(probe, "1");
+            File.Delete(probe);
+            return preferred;
+        }
+        catch
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (string.IsNullOrWhiteSpace(appData)) appData = Path.GetTempPath();
+            string fallback = Path.Combine(appData, "VideoConverter", "ffmpeg", rid);
+            Directory.CreateDirectory(fallback);
+            return fallback;
+        }
+    }
+
+    private async Task CheckForUpdateBackgroundAsync()
+    {
+        try
+        {
+            var result = await _updateService.CheckUpdateAsync(_engineStatus.FfmpegVersion);
+            if (result.HasUpdate && !string.IsNullOrWhiteSpace(result.LatestVersion))
+            {
+                _engineStatus.HasUpdate = true;
+                _engineStatus.LatestVersion = $"v{result.LatestVersion}";
+                NotifyEngineStatus();
+            }
+        }
+        catch { }
+    }
+
+    public Task<QueueSnapshotDto> GetQueueSnapshotAsync(CancellationToken ct = default)
+    {
+        return Task.FromResult(BuildSnapshot());
+    }
+
+    public async Task<QueueSnapshotDto> AddLocalPathsAsync(
+        IEnumerable<string> paths,
+        ConversionProfile profile,
+        bool saveToSource,
+        string? outputDir,
+        CancellationToken ct = default)
+    {
+        return await AddPathsInternalAsync(paths, profile, saveToSource, outputDir, isUploaded: false, ct);
+    }
+
+    public async Task<QueueSnapshotDto> AddServerPathsAsync(
+        IEnumerable<string> serverPaths,
+        ConversionProfile profile,
+        bool saveToSource,
+        string? outputDir,
+        CancellationToken ct = default)
+    {
+        var validated = new List<string>();
+        foreach (var p in serverPaths)
+        {
+            if (IsPathWithinAllowedRoots(p))
+            {
+                validated.Add(Path.GetFullPath(p));
+            }
+        }
+        return await AddPathsInternalAsync(validated, profile, saveToSource, outputDir, isUploaded: false, ct);
+    }
+
+    public async Task<QueueSnapshotDto> AddUploadedFilesAsync(
+        IEnumerable<PickedInputFile> files,
+        ConversionProfile profile,
+        bool saveToSource,
+        string? outputDir,
+        IProgress<double>? uploadProgress = null,
+        CancellationToken ct = default)
+    {
+        string uploadRoot = GetServerUploadRoot();
+        Directory.CreateDirectory(uploadRoot);
+
+        var savedPaths = new List<string>();
+        var fileList = files.ToList();
+        int idx = 0;
+
+        foreach (var f in fileList)
+        {
+            idx++;
+            string safeName = Path.GetFileName(f.FileName);
+            if (string.IsNullOrWhiteSpace(safeName)) safeName = $"upload_{Guid.NewGuid():N}.mp4";
+
+            string destPath = Path.Combine(uploadRoot, $"{Guid.NewGuid():N}_{safeName}");
+            if (!string.IsNullOrWhiteSpace(f.LocalPath) && File.Exists(f.LocalPath))
+            {
+                File.Copy(f.LocalPath, destPath, overwrite: true);
+            }
+            else if (f.OpenReadAsync != null)
+            {
+                await using var inStream = await f.OpenReadAsync(ct);
+                await using var outStream = File.Create(destPath);
+                await inStream.CopyToAsync(outStream, ct);
+            }
+
+            if (File.Exists(destPath))
+            {
+                savedPaths.Add(destPath);
+            }
+            uploadProgress?.Report(fileList.Count > 0 ? (double)idx / fileList.Count * 100.0 : 100.0);
+        }
+
+        return await AddPathsInternalAsync(savedPaths, profile, saveToSource: true, outputDir: null, isUploaded: true, ct);
+    }
+
+    private static string GetServerUploadRoot()
+    {
+        string? envUpload = Environment.GetEnvironmentVariable("VIDEOCONVERTER_UPLOAD_DIR");
+        if (!string.IsNullOrWhiteSpace(envUpload)) return envUpload;
+        return Path.Combine(Path.GetTempPath(), "VideoConverterUploads");
+    }
+
+    private async Task<QueueSnapshotDto> AddPathsInternalAsync(
+        IEnumerable<string> paths,
+        ConversionProfile profile,
+        bool saveToSource,
+        string? outputDir,
+        bool isUploaded,
+        CancellationToken ct)
+    {
+        HashSet<string> existingPaths;
+        lock (_tasksLock)
+        {
+            existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
+        }
+
+        var filesToAdd = new List<string>();
+        foreach (var p in paths)
+        {
+            var found = _fileDiscoveryService.FindVideoFiles(p, recursive: true);
+            foreach (var f in found)
+            {
+                if (!existingPaths.Contains(f))
+                {
+                    existingPaths.Add(f);
+                    filesToAdd.Add(f);
+                }
+            }
+        }
+
+        string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+        string? targetDir = saveToSource || string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
+
+        foreach (var filePath in filesToAdd)
+        {
+            var probeInfo = await _ffmpegService.ProbeVideoAsync(filePath, ct);
+            string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir);
+
+            var dto = new TranscodeTaskDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                SourcePath = filePath,
+                OutputPath = targetPath,
+                FileName = Path.GetFileName(filePath),
+                FileInfo = probeInfo,
+                Status = ConversionTaskStatus.Ready,
+                TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge),
+                CodecSummary = $"{profile.Codec} / {profile.Container}",
+                EngineBadge = profile.Acceleration == HardwareVendor.CPU ? "CPU软编" : "硬件加速",
+                EngineColorHex = profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981",
+                IsUploadedSource = isUploaded
+            };
+
+            lock (_tasksLock)
+            {
+                _tasks.Add(dto);
+            }
+        }
+
+        UpdateSummaryText();
+        var snapshot = BuildSnapshot();
+        QueueSnapshotReceived?.Invoke(snapshot);
+        return snapshot;
+    }
+
+    public Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, CancellationToken ct = default)
+    {
+        var existingRoots = _allowedMediaRoots.Where(Directory.Exists).ToList();
+        if (existingRoots.Count == 0)
+        {
+            existingRoots.Add(AppContext.BaseDirectory);
+        }
+
+        string currentPath = string.IsNullOrWhiteSpace(path)
+            ? existingRoots[0]
+            : Path.GetFullPath(path);
+
+        if (!IsPathWithinAllowedRoots(currentPath) || !Directory.Exists(currentPath))
+        {
+            currentPath = existingRoots[0];
+        }
+
+        string? parentPath = Directory.GetParent(currentPath)?.FullName;
+        if (parentPath != null && !IsPathWithinAllowedRoots(parentPath))
+        {
+            parentPath = null;
+        }
+
+        var entries = new List<ServerDirectoryEntry>();
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(currentPath).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                entries.Add(new ServerDirectoryEntry
+                {
+                    Name = Path.GetFileName(dir),
+                    FullPath = dir,
+                    IsDirectory = true
+                });
+            }
+
+            foreach (var file in Directory.EnumerateFiles(currentPath).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                if (_fileDiscoveryService.IsSupportedVideoFile(file))
+                {
+                    long len = 0;
+                    try { len = new FileInfo(file).Length; } catch { }
+                    entries.Add(new ServerDirectoryEntry
+                    {
+                        Name = Path.GetFileName(file),
+                        FullPath = file,
+                        IsDirectory = false,
+                        IsVideo = true,
+                        SizeBytes = len
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"BrowseServerDirectoryAsync error: {ex.Message}");
+        }
+
+        return Task.FromResult(new ServerDirectoryListing
+        {
+            CurrentPath = currentPath,
+            ParentPath = parentPath,
+            RootPaths = existingRoots,
+            Entries = entries
+        });
+    }
+
+    public bool IsPathWithinAllowedRoots(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            foreach (var root in _allowedMediaRoots)
+            {
+                string normRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normRoot, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (full.StartsWith(normRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    // ================= MULTI-SERVER SAMBA / SMB2+3 =================
+    public Task<IReadOnlyList<SambaServerConfig>> GetSambaServersAsync(CancellationToken ct = default)
+    {
+        var settings = _settingsService.LoadSettings();
+        return Task.FromResult<IReadOnlyList<SambaServerConfig>>(settings.SambaServers ?? new List<SambaServerConfig>());
+    }
+
+    public Task<SambaServerConfig> SaveSambaServerAsync(SambaServerConfig server, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(server.Id))
+        {
+            server.Id = Guid.NewGuid().ToString("N");
+        }
+        if (string.IsNullOrWhiteSpace(server.Name))
+        {
+            server.Name = server.Host;
+        }
+
+        var settings = _settingsService.LoadSettings();
+        settings.SambaServers ??= new List<SambaServerConfig>();
+        int idx = settings.SambaServers.FindIndex(s => s.Id == server.Id);
+        if (idx >= 0)
+        {
+            settings.SambaServers[idx] = server;
+        }
+        else
+        {
+            settings.SambaServers.Add(server);
+        }
+        _settingsService.SaveSettings(settings);
+        return Task.FromResult(server);
+    }
+
+    public Task DeleteSambaServerAsync(string serverId, CancellationToken ct = default)
+    {
+        var settings = _settingsService.LoadSettings();
+        settings.SambaServers?.RemoveAll(s => s.Id == serverId);
+        _settingsService.SaveSettings(settings);
+        return Task.CompletedTask;
+    }
+
+    public Task<SambaConnectionTestResult> TestSambaConnectionAsync(SambaServerConfig server, CancellationToken ct = default)
+        => _sambaService.TestConnectionAsync(server, ct);
+
+    public async Task<SambaDirectoryListing> BrowseSambaDirectoryAsync(
+        string serverId,
+        string? shareName,
+        string? relativePath,
+        CancellationToken ct = default)
+    {
+        var server = FindSambaServer(serverId)
+            ?? throw new KeyNotFoundException($"未找到 ID 为 {serverId} 的 Samba 服务器配置。");
+        return await _sambaService.BrowseDirectoryAsync(server, shareName, relativePath, ct);
+    }
+
+    public async Task<QueueSnapshotDto> AddSambaPathsAsync(AddSambaPathsRequest request, CancellationToken ct = default)
+    {
+        var server = FindSambaServer(request.ServerId)
+            ?? throw new KeyNotFoundException($"未找到 ID 为 {request.ServerId} 的 Samba 服务器配置。");
+
+        string shareName = string.IsNullOrWhiteSpace(request.ShareName) ? server.ShareName : request.ShareName;
+        var discovered = await _sambaService.FindVideoFilesAsync(server, shareName, request.Paths, recursive: true, ct);
+
+        HashSet<string> existingPaths;
+        lock (_tasksLock)
+        {
+            existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
+        }
+
+        string ext = request.Profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+        string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
+            ? null
+            : request.OutputDirectory;
+
+        foreach (var entry in discovered)
+        {
+            if (existingPaths.Contains(entry.FullSambaUri)) continue;
+            existingPaths.Add(entry.FullSambaUri);
+
+            string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir);
+            var dto = new TranscodeTaskDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                SourcePath = entry.FullSambaUri,
+                OutputPath = outputPath,
+                FileName = entry.Name,
+                FileInfo = new VideoFileInfo
+                {
+                    FilePath = entry.FullSambaUri,
+                    FileName = entry.Name,
+                    FileSizeBytes = entry.SizeBytes
+                },
+                Status = ConversionTaskStatus.Ready,
+                TargetResolution = FormatResolutionDescription(request.Profile.Resolution, request.Profile.CustomLongEdge),
+                CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container}",
+                EngineBadge = request.Profile.Acceleration == HardwareVendor.CPU ? "SMB · CPU软编" : "SMB · 硬件加速",
+                EngineColorHex = request.Profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981"
+            };
+
+            lock (_tasksLock)
+            {
+                _tasks.Add(dto);
+            }
+        }
+
+        UpdateSummaryText();
+        var snapshot = BuildSnapshot();
+        QueueSnapshotReceived?.Invoke(snapshot);
+        return snapshot;
+    }
+
+    private SambaServerConfig? FindSambaServer(string serverId)
+    {
+        var settings = _settingsService.LoadSettings();
+        return settings.SambaServers?.FirstOrDefault(s => s.Id == serverId);
+    }
+
+    private string GenerateTaskOutputPath(string sourcePath, string ext, string? targetDir)
+    {
+        if (SambaService.TryParseSambaUri(sourcePath, out var serverId, out var shareName, out var relPath))
+        {
+            string baseName = Path.GetFileNameWithoutExtension(relPath);
+            if (string.IsNullOrWhiteSpace(targetDir))
+            {
+                string normRel = relPath.Replace('\\', '/');
+                int lastSlash = normRel.LastIndexOf('/');
+                string dirPart = lastSlash > 0 ? normRel.Substring(0, lastSlash) : string.Empty;
+                string outRel = string.IsNullOrEmpty(dirPart)
+                    ? $"{baseName}_converted.{ext}"
+                    : $"{dirPart}/{baseName}_converted.{ext}";
+                return SambaService.BuildSambaUri(serverId, shareName, outRel);
+            }
+
+            return _fileDiscoveryService.GenerateOutputPath(Path.GetFileName(relPath), ext, targetDir);
+        }
+
+        return _fileDiscoveryService.GenerateOutputPath(sourcePath, ext, targetDir);
+    }
+
+    public async Task StartAllAsync(StartQueueRequest request, CancellationToken ct = default)
+    {
+        if (_isRunning) return;
+
+        if (!_ffmpegService.IsFFmpegAvailable())
+        {
+            await AutoDetectFFmpegAsync(ct);
+            if (!_ffmpegService.IsFFmpegAvailable())
+            {
+                _statusSummary = "警告：请先等待 FFmpeg 自动下载完成或手动指定路径！";
+                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                return;
+            }
+        }
+
+        List<TranscodeTaskDto> pendingTasks;
+        lock (_tasksLock)
+        {
+            pendingTasks = _tasks.Where(t =>
+                t.Status == ConversionTaskStatus.Ready ||
+                t.Status == ConversionTaskStatus.Failed ||
+                t.Status == ConversionTaskStatus.Cancelled).ToList();
+        }
+
+        if (pendingTasks.Count == 0) return;
+
+        _isRunning = true;
+        _isAllPaused = false;
+        _queueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+
+        try
+        {
+            foreach (var task in pendingTasks)
+            {
+                if (_queueCts.IsCancellationRequested) break;
+
+                var profile = request.Profile;
+                string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+                string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
+                    ? null
+                    : request.OutputDirectory;
+
+                task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
+                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
+                task.CodecSummary = $"{profile.Codec} / {profile.Container}";
+
+                HardwareVendor activeVendor = profile.Acceleration;
+                if (activeVendor == HardwareVendor.Auto)
+                {
+                    activeVendor = _hardwareService.DetectHardware().RecommendedVendor;
+                }
+
+                if (activeVendor != HardwareVendor.CPU)
+                {
+                    task.EngineBadge = $"{activeVendor} 硬解+硬编";
+                    task.EngineColorHex = "#10B981";
+                }
+                else
+                {
+                    task.EngineBadge = "CPU多核软编";
+                    task.EngineColorHex = "#64748B";
+                }
+
+                task.Status = ConversionTaskStatus.Processing;
+                task.ErrorMessage = string.Empty;
+                var taskCts = CancellationTokenSource.CreateLinkedTokenSource(_queueCts.Token);
+                _taskCtsMap[task.Id] = taskCts;
+                NotifyTaskUpdated(task);
+
+                string? stagingDir = null;
+                string effectiveInput = task.SourcePath;
+                string effectiveOutput = task.OutputPath;
+                bool isSambaSource = SambaService.TryParseSambaUri(task.SourcePath, out var srcServerId, out var srcShare, out var srcRel);
+                bool isSambaOutput = SambaService.TryParseSambaUri(task.OutputPath, out var outServerId, out var outShare, out var outRel);
+
+                try
+                {
+                    if (isSambaSource)
+                    {
+                        var srcServer = FindSambaServer(srcServerId)
+                            ?? throw new InvalidOperationException($"找不到源 Samba 服务器配置 ({srcServerId})");
+
+                        stagingDir = Path.Combine(Path.GetTempPath(), "VideoConverterSamba", task.Id);
+                        Directory.CreateDirectory(stagingDir);
+
+                        effectiveInput = Path.Combine(stagingDir, Path.GetFileName(srcRel));
+                        task.EngineBadge = "SMB 拉取源视频...";
+                        NotifyTaskUpdated(task);
+
+                        await _sambaService.DownloadFileAsync(
+                            srcServer,
+                            srcShare,
+                            srcRel,
+                            effectiveInput,
+                            new Progress<double>(pct =>
+                            {
+                                task.Progress = Math.Clamp(pct * 0.05, 0, 5.0);
+                                NotifyTaskUpdated(task);
+                            }),
+                            taskCts.Token);
+
+                        task.FileInfo = await _ffmpegService.ProbeVideoAsync(effectiveInput, taskCts.Token);
+
+                        if (isSambaOutput)
+                        {
+                            effectiveOutput = Path.Combine(stagingDir, Path.GetFileName(outRel));
+                        }
+
+                        task.EngineBadge = activeVendor != HardwareVendor.CPU
+                            ? $"{activeVendor} 硬解+硬编"
+                            : "CPU多核软编";
+                        NotifyTaskUpdated(task);
+                    }
+
+                    var progress = new Progress<TranscodeProgress>(p =>
+                    {
+                        ApplyProgressToDto(task, p);
+                        _globalSpeed = task.Speed;
+                        RecalculateGlobalProgress();
+                        NotifyTaskUpdated(task);
+                    });
+
+                    bool hardwareFailed = false;
+
+                    try
+                    {
+                        await _ffmpegService.TranscodeAsync(
+                            effectiveInput,
+                            effectiveOutput,
+                            profile,
+                            task.FileInfo,
+                            activeVendor,
+                            progress,
+                            proc => _activeProcesses[task.Id] = proc,
+                            taskCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (activeVendor != HardwareVendor.CPU && !_queueCts.IsCancellationRequested)
+                        {
+                            hardwareFailed = true;
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException(ex.Message, ex);
+                        }
+                    }
+
+                    if (hardwareFailed && !_queueCts.IsCancellationRequested)
+                    {
+                        _statusSummary = $"硬件加速 ({activeVendor}) 不可用，已自动回退到 CPU 软编重试...";
+                        task.Status = ConversionTaskStatus.Processing;
+                        task.Progress = 0;
+                        task.EngineBadge = "显卡不兼容已切CPU软编";
+                        task.EngineColorHex = "#D97706";
+                        task.ErrorMessage = string.Empty;
+                        NotifyTaskUpdated(task);
+
+                        var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(_queueCts.Token);
+                        _taskCtsMap[task.Id] = fallbackCts;
+
+                        await _ffmpegService.TranscodeAsync(
+                            effectiveInput,
+                            effectiveOutput,
+                            profile,
+                            task.FileInfo,
+                            HardwareVendor.CPU,
+                            progress,
+                            proc => _activeProcesses[task.Id] = proc,
+                            fallbackCts.Token);
+                    }
+
+                    if (isSambaOutput)
+                    {
+                        var outServer = FindSambaServer(outServerId)
+                            ?? throw new InvalidOperationException($"找不到目标 Samba 服务器配置 ({outServerId})");
+
+                        task.EngineBadge = "SMB 回传结果...";
+                        NotifyTaskUpdated(task);
+
+                        string finalRemoteRel = await ResolveUniqueRemoteSambaOutputAsync(outServer, outShare, outRel, taskCts.Token);
+                        task.OutputPath = SambaService.BuildSambaUri(outServerId, outShare, finalRemoteRel);
+
+                        await _sambaService.UploadFileAsync(outServer, outShare, finalRemoteRel, effectiveOutput, null, taskCts.Token);
+                    }
+
+                    task.Status = ConversionTaskStatus.Completed;
+                    task.Progress = 100.0;
+                    task.CanDownload = isSambaOutput || File.Exists(task.OutputPath);
+                    task.ErrorMessage = string.Empty;
+
+                    if (request.DeleteSourceAfterConversion && !task.IsUploadedSource)
+                    {
+                        if (isSambaSource)
+                        {
+                            await TryDeleteSambaSourceAsync(task, srcServerId, srcShare, srcRel, taskCts.Token);
+                        }
+                        else
+                        {
+                            TryDeleteSourceFile(task);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    task.Status = ConversionTaskStatus.Cancelled;
+                }
+                catch (Exception ex)
+                {
+                    task.Status = ConversionTaskStatus.Failed;
+                    task.ErrorMessage = ex.Message;
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(stagingDir) && Directory.Exists(stagingDir))
+                    {
+                        try { Directory.Delete(stagingDir, recursive: true); } catch { }
+                    }
+                }
+
+                _activeProcesses.TryRemove(task.Id, out _);
+                _taskCtsMap.TryRemove(task.Id, out _);
+                UpdateSummaryText();
+                NotifyTaskUpdated(task);
+                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+            }
+        }
+        finally
+        {
+            _isRunning = false;
+            UpdateSummaryText();
+            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        }
+    }
+
+    public Task PauseTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        var task = FindTask(taskId);
+        if (task != null && task.Status == ConversionTaskStatus.Processing &&
+            _activeProcesses.TryGetValue(taskId, out var proc) && !proc.HasExited)
+        {
+            if (_suspendService.SuspendProcess(proc))
+            {
+                task.Status = ConversionTaskStatus.Paused;
+                UpdateSummaryText();
+                NotifyTaskUpdated(task);
+                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task ResumeTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        var task = FindTask(taskId);
+        if (task != null && task.Status == ConversionTaskStatus.Paused &&
+            _activeProcesses.TryGetValue(taskId, out var proc) && !proc.HasExited)
+        {
+            if (_suspendService.ResumeProcess(proc))
+            {
+                task.Status = ConversionTaskStatus.Processing;
+                UpdateSummaryText();
+                NotifyTaskUpdated(task);
+                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task CancelTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        var task = FindTask(taskId);
+        if (task != null && (task.Status == ConversionTaskStatus.Processing || task.Status == ConversionTaskStatus.Paused))
+        {
+            if (task.Status == ConversionTaskStatus.Paused && _activeProcesses.TryGetValue(taskId, out var proc))
+            {
+                _suspendService.ResumeProcess(proc);
+            }
+            if (_taskCtsMap.TryGetValue(taskId, out var cts))
+            {
+                cts.Cancel();
+            }
+            task.Status = ConversionTaskStatus.Cancelled;
+            UpdateSummaryText();
+            NotifyTaskUpdated(task);
+            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        }
+        return Task.CompletedTask;
+    }
+
+    public async Task PauseAllAsync(CancellationToken ct = default)
+    {
+        List<string> ids;
+        lock (_tasksLock)
+        {
+            ids = _tasks.Where(t => t.Status == ConversionTaskStatus.Processing).Select(t => t.Id).ToList();
+        }
+        foreach (var id in ids) await PauseTaskAsync(id, ct);
+        _isAllPaused = true;
+        _statusSummary = "所有活动转码任务已挂起暂停";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public async Task ResumeAllAsync(CancellationToken ct = default)
+    {
+        List<string> ids;
+        lock (_tasksLock)
+        {
+            ids = _tasks.Where(t => t.Status == ConversionTaskStatus.Paused).Select(t => t.Id).ToList();
+        }
+        foreach (var id in ids) await ResumeTaskAsync(id, ct);
+        _isAllPaused = false;
+        _statusSummary = "转码任务已恢复执行";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public async Task CancelAllAsync(CancellationToken ct = default)
+    {
+        _queueCts?.Cancel();
+        List<string> ids;
+        lock (_tasksLock)
+        {
+            ids = _tasks.Where(t => t.Status == ConversionTaskStatus.Processing || t.Status == ConversionTaskStatus.Paused)
+                        .Select(t => t.Id).ToList();
+        }
+        foreach (var id in ids) await CancelTaskAsync(id, ct);
+        _isRunning = false;
+        _isAllPaused = false;
+        _statusSummary = "已终止全部转换任务";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public async Task RemoveTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        await CancelTaskAsync(taskId, ct);
+        lock (_tasksLock)
+        {
+            _tasks.RemoveAll(t => t.Id == taskId);
+        }
+        UpdateSummaryText();
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public Task ClearCompletedAsync(CancellationToken ct = default)
+    {
+        lock (_tasksLock)
+        {
+            _tasks.RemoveAll(t => t.Status == ConversionTaskStatus.Completed || t.Status == ConversionTaskStatus.Cancelled);
+        }
+        UpdateSummaryText();
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        return Task.CompletedTask;
+    }
+
+    public async Task ClearAllAsync(CancellationToken ct = default)
+    {
+        await CancelAllAsync(ct);
+        lock (_tasksLock)
+        {
+            _tasks.Clear();
+        }
+        _globalProgress = 0;
+        UpdateSummaryText();
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public Task RefreshPendingTasksAsync(ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default)
+    {
+        string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+        string? targetDir = saveToSource || string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
+
+        lock (_tasksLock)
+        {
+            foreach (var task in _tasks.Where(t => t.Status == ConversionTaskStatus.Ready))
+            {
+                task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
+                task.CodecSummary = $"{profile.Codec} / {profile.Container}";
+                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
+            }
+        }
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        return Task.CompletedTask;
+    }
+
+    public string? GetOutputDownloadUrl(string taskId)
+    {
+        var task = FindTask(taskId);
+        if (task != null && File.Exists(task.OutputPath))
+        {
+            return task.OutputPath;
+        }
+        return null;
+    }
+
+    public string? GetOutputFilePath(string taskId) => FindTask(taskId)?.OutputPath;
+
+    public async Task<(Stream Stream, string FileName)?> OpenOutputDownloadAsync(string taskId, CancellationToken ct = default)
+    {
+        var task = FindTask(taskId);
+        if (task == null || string.IsNullOrWhiteSpace(task.OutputPath)) return null;
+
+        if (SambaService.TryParseSambaUri(task.OutputPath, out var serverId, out var shareName, out var relPath))
+        {
+            var server = FindSambaServer(serverId);
+            if (server == null) return null;
+            var stream = await _sambaService.OpenReadStreamAsync(server, shareName, relPath, ct);
+            return (stream, Path.GetFileName(relPath));
+        }
+
+        if (!File.Exists(task.OutputPath)) return null;
+        return (File.OpenRead(task.OutputPath), Path.GetFileName(task.OutputPath));
+    }
+
+    private async Task<string> ResolveUniqueRemoteSambaOutputAsync(
+        SambaServerConfig server,
+        string shareName,
+        string desiredRelPath,
+        CancellationToken ct)
+    {
+        if (!await _sambaService.FileExistsAndNonEmptyAsync(server, shareName, desiredRelPath, ct))
+        {
+            return desiredRelPath;
+        }
+
+        string norm = desiredRelPath.Replace('\\', '/');
+        int lastSlash = norm.LastIndexOf('/');
+        string dir = lastSlash > 0 ? norm.Substring(0, lastSlash) : string.Empty;
+        string baseName = Path.GetFileNameWithoutExtension(norm);
+        string ext = Path.GetExtension(norm);
+
+        for (int i = 1; i < 1000; i++)
+        {
+            string candidateName = $"{baseName}_{i}{ext}";
+            string candidateRel = string.IsNullOrEmpty(dir) ? candidateName : $"{dir}/{candidateName}";
+            if (!await _sambaService.FileExistsAndNonEmptyAsync(server, shareName, candidateRel, ct))
+            {
+                return candidateRel;
+            }
+        }
+
+        return desiredRelPath;
+    }
+
+    private async Task TryDeleteSambaSourceAsync(
+        TranscodeTaskDto task,
+        string srcServerId,
+        string srcShare,
+        string srcRel,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (string.Equals(task.SourcePath, task.OutputPath, StringComparison.OrdinalIgnoreCase)) return;
+
+            var srcServer = FindSambaServer(srcServerId);
+            if (srcServer == null) return;
+
+            if (SambaService.TryParseSambaUri(task.OutputPath, out var outServerId, out var outShare, out var outRel))
+            {
+                var outServer = FindSambaServer(outServerId);
+                if (outServer == null || !await _sambaService.FileExistsAndNonEmptyAsync(outServer, outShare, outRel, ct))
+                    return;
+            }
+            else if (!File.Exists(task.OutputPath) || new FileInfo(task.OutputPath).Length == 0)
+            {
+                return;
+            }
+
+            await _sambaService.DeleteFileAsync(srcServer, srcShare, srcRel, ct);
+            task.SourceDeleted = true;
+        }
+        catch { }
+    }
+
+    private TranscodeTaskDto? FindTask(string taskId)
+    {
+        lock (_tasksLock)
+        {
+            return _tasks.FirstOrDefault(t => t.Id == taskId);
+        }
+    }
+
+    private static void TryDeleteSourceFile(TranscodeTaskDto task)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(task.SourcePath) || string.IsNullOrWhiteSpace(task.OutputPath))
+                return;
+
+            string fullSource = Path.GetFullPath(task.SourcePath);
+            string fullOutput = Path.GetFullPath(task.OutputPath);
+
+            if (string.Equals(fullSource, fullOutput, StringComparison.OrdinalIgnoreCase)) return;
+            if (!File.Exists(fullOutput) || new FileInfo(fullOutput).Length == 0) return;
+            if (!File.Exists(fullSource)) return;
+
+            File.Delete(fullSource);
+            task.SourceDeleted = true;
+        }
+        catch { }
+    }
+
+    private static void ApplyProgressToDto(TranscodeTaskDto task, TranscodeProgress p)
+    {
+        task.Progress = p.Percentage;
+        task.Fps = p.Fps;
+        task.Speed = string.IsNullOrWhiteSpace(p.Speed) ? "0.0x" : p.Speed;
+        task.CurrentTime = p.CurrentTime;
+
+        if (p.Percentage > 0 && p.TotalDuration.TotalSeconds > 0 && p.CurrentTime.TotalSeconds > 0)
+        {
+            double remaining = p.TotalDuration.TotalSeconds - p.CurrentTime.TotalSeconds;
+            if (remaining > 0)
+            {
+                var ts = TimeSpan.FromSeconds(remaining);
+                task.Eta = ts.Hours > 0 ? $"{ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}" : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
+            }
+            else
+            {
+                task.Eta = "即将完成";
+            }
+        }
+    }
+
+    private void RecalculateGlobalProgress()
+    {
+        lock (_tasksLock)
+        {
+            _globalProgress = _tasks.Count == 0 ? 0 : Math.Clamp(_tasks.Sum(t => t.Progress) / _tasks.Count, 0, 100);
+        }
+    }
+
+    private void UpdateSummaryText()
+    {
+        lock (_tasksLock)
+        {
+            int total = _tasks.Count;
+            if (total == 0)
+            {
+                _statusSummary = "就绪 - 请添加或拖入视频文件";
+                _globalProgress = 0;
+                return;
+            }
+
+            int completed = _tasks.Count(t => t.Status == ConversionTaskStatus.Completed);
+            int processing = _tasks.Count(t => t.Status == ConversionTaskStatus.Processing);
+            int paused = _tasks.Count(t => t.Status == ConversionTaskStatus.Paused);
+            int failed = _tasks.Count(t => t.Status == ConversionTaskStatus.Failed);
+
+            _statusSummary = $"队列: {total} 个 | 完成: {completed} | 处理中: {processing} | 暂停: {paused} | 失败: {failed}";
+            _globalProgress = Math.Clamp(_tasks.Sum(t => t.Progress) / total, 0, 100);
+        }
+    }
+
+    private QueueSnapshotDto BuildSnapshot()
+    {
+        lock (_tasksLock)
+        {
+            return new QueueSnapshotDto
+            {
+                IsRunning = _isRunning,
+                IsAllPaused = _isAllPaused,
+                GlobalProgress = _globalProgress,
+                GlobalSpeed = _globalSpeed,
+                StatusSummary = _statusSummary,
+                Tasks = _tasks.Select(CloneTask).ToList()
+            };
+        }
+    }
+
+    private void NotifyTaskUpdated(TranscodeTaskDto dto)
+    {
+        TaskUpdated?.Invoke(CloneTask(dto));
+    }
+
+    private void NotifyEngineStatus()
+    {
+        EngineStatusUpdated?.Invoke(CloneEngineStatus(_engineStatus));
+    }
+
+    private static TranscodeTaskDto CloneTask(TranscodeTaskDto t) => new()
+    {
+        Id = t.Id,
+        SourcePath = t.SourcePath,
+        OutputPath = t.OutputPath,
+        FileName = t.FileName,
+        FileInfo = t.FileInfo,
+        Status = t.Status,
+        Progress = t.Progress,
+        Fps = t.Fps,
+        Speed = t.Speed,
+        CurrentTime = t.CurrentTime,
+        Eta = t.Eta,
+        ErrorMessage = t.ErrorMessage,
+        TargetResolution = t.TargetResolution,
+        CodecSummary = t.CodecSummary,
+        EngineBadge = t.EngineBadge,
+        EngineColorHex = t.EngineColorHex,
+        SourceDeleted = t.SourceDeleted,
+        CanDownload = t.CanDownload,
+        IsUploadedSource = t.IsUploadedSource
+    };
+
+    private static EngineStatusDto CloneEngineStatus(EngineStatusDto e) => new()
+    {
+        OperatingSystem = e.OperatingSystem,
+        Architecture = e.Architecture,
+        PlatformRid = e.PlatformRid,
+        IsFFmpegAvailable = e.IsFFmpegAvailable,
+        FfmpegLocation = e.FfmpegLocation,
+        FfmpegVersion = e.FfmpegVersion,
+        HasUpdate = e.HasUpdate,
+        LatestVersion = e.LatestVersion,
+        IsDownloadingFFmpeg = e.IsDownloadingFFmpeg,
+        DownloadProgress = e.DownloadProgress,
+        DownloadStatus = e.DownloadStatus,
+        HardwareStatusSummary = e.HardwareStatusSummary,
+        RecommendedVendor = e.RecommendedVendor,
+        HardwareOptions = e.HardwareOptions
+    };
+
+    private static string FormatResolutionDescription(ResolutionPreset preset, int custom) => preset switch
+    {
+        ResolutionPreset.Original => "保持原始尺寸",
+        ResolutionPreset.P2160_4K => "最长边 4K (3840px)",
+        ResolutionPreset.P1440_2K => "最长边 2K (2560px)",
+        ResolutionPreset.P1080_FHD => "最长边 1080P (1920px)",
+        ResolutionPreset.P720_HD => "最长边 720P (1280px)",
+        ResolutionPreset.Custom => $"最长边 {custom}px",
+        _ => "保持原始"
+    };
+}

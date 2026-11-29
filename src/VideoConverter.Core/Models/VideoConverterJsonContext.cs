@@ -1,0 +1,30 @@
+using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using VideoConverter.Services;
+
+namespace VideoConverter.Models;
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true)]
+[JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(ConversionProfile))]
+[JsonSerializable(typeof(VideoFileInfo))]
+[JsonSerializable(typeof(HardwareOption))]
+[JsonSerializable(typeof(EngineStatusDto))]
+[JsonSerializable(typeof(TranscodeTaskDto))]
+[JsonSerializable(typeof(QueueSnapshotDto))]
+[JsonSerializable(typeof(ServerDirectoryEntry))]
+[JsonSerializable(typeof(ServerDirectoryListing))]
+[JsonSerializable(typeof(StartQueueRequest))]
+[JsonSerializable(typeof(AddPathsRequest))]
+[JsonSerializable(typeof(SetFFmpegPathRequest))]
+[JsonSerializable(typeof(SambaServerConfig))]
+[JsonSerializable(typeof(List<SambaServerConfig>))]
+[JsonSerializable(typeof(SambaDirectoryEntry))]
+[JsonSerializable(typeof(SambaDirectoryListing))]
+[JsonSerializable(typeof(SambaConnectionTestResult))]
+[JsonSerializable(typeof(AddSambaPathsRequest))]
+public partial class VideoConverterJsonContext : JsonSerializerContext
+{
+}

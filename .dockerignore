@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+**/bin/
+**/obj/
+.git/
+ffmpeg/
+sample_test.mp4
+src/VideoConverter.Web.Server/wwwroot/

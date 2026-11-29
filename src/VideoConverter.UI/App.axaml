@@ -1,0 +1,159 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:VideoConverter"
+             xmlns:semi="https://irihi.tech/semi"
+             x:Class="VideoConverter.App"
+             RequestedThemeVariant="Light">
+
+    <Application.DataTemplates>
+        <local:ViewLocator />
+    </Application.DataTemplates>
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <FontFamily x:Key="AppChineseFont">avares://VideoConverter.UI/Assets/Fonts#Noto Sans SC, Inter, Segoe UI, Microsoft YaHei</FontFamily>
+
+            <!-- Crisp Cross-Platform Vector Icons (24x24 viewBox) -->
+            <StreamGeometry x:Key="IconBolt">M13,2L3,14H12L11,22L21,10H12L13,2Z</StreamGeometry>
+            <StreamGeometry x:Key="IconSun">M12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,2L14.39,5.42C13.65,5.15 12.84,5 12,5C11.16,5 10.35,5.15 9.61,5.42L12,2M3.34,7L7.5,6.65C6.9,7.16 6.36,7.78 5.94,8.5C5.5,9.24 5.25,10 5.11,10.79L3.34,7M3.36,17L5.12,13.23C5.26,14 5.53,14.78 5.95,15.5C6.37,16.24 6.91,16.86 7.5,17.37L3.36,17M20.65,7L18.88,10.79C18.74,10 18.47,9.23 18.05,8.5C17.63,7.78 17.1,7.15 16.5,6.64L20.65,7M20.64,17L16.5,17.36C17.09,16.85 17.62,16.22 18.04,15.5C18.46,14.77 18.73,14 18.87,13.21L20.64,17M12,22L9.59,18.56C10.33,18.83 11.14,19 12,19C12.82,19 13.63,18.83 14.37,18.56L12,22Z</StreamGeometry>
+            <StreamGeometry x:Key="IconMoon">M17.75,4.09L15.22,6.03L16.13,9.09L13.5,7.28L10.87,9.09L11.78,6.03L9.25,4.09L12.44,4L13.5,1L14.56,4L17.75,4.09M21.25,11L19.61,12.25L20.2,14.23L18.5,13.06L16.8,14.23L17.39,12.25L15.75,11L17.81,10.95L18.5,9L19.19,10.95L21.25,11M18.97,15.95C19.8,15.87 20.69,17.05 20.16,17.8C19.84,18.25 19.5,18.67 19.08,19.07C15.17,23 8.84,23 4.94,19.07C1.03,15.17 1.03,8.83 4.94,4.93C5.34,4.53 5.76,4.17 6.21,3.85C6.96,3.32 8.14,4.21 8.06,5.04C7.79,7.9 8.75,10.87 10.95,13.06C13.14,15.26 16.1,16.22 18.97,15.95Z</StreamGeometry>
+            <StreamGeometry x:Key="IconRocket">M13.13,22.19L11.5,18.36C13.07,17.78 14.54,17 15.9,16.09L13.13,22.19M5.64,12.5L1.81,10.87L7.91,8.1C7,9.46 6.22,10.93 5.64,12.5M21.61,2.39C21.61,2.39 16.66,2.69 11,8.36C8.81,10.55 7.41,13.21 6.72,15.86L8.14,17.28C10.79,16.59 13.45,15.19 15.64,13C21.31,7.34 21.61,2.39 21.61,2.39M14.54,9.46C13.76,8.68 13.76,7.41 14.54,6.63C15.32,5.85 16.59,5.85 17.37,6.63C18.15,7.41 18.15,8.68 17.37,9.46C16.59,10.24 15.32,10.24 14.54,9.46M8.88,16.53L7.47,15.12L8.88,16.53M6.24,22L9.88,18.36C9.54,18.27 9.21,18.12 8.91,17.91L4.83,22H6.24M2,19.17L6.09,15.09C5.88,14.79 5.73,14.46 5.64,14.12L2,17.76V19.17Z</StreamGeometry>
+            <StreamGeometry x:Key="IconDownload">M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z</StreamGeometry>
+            <StreamGeometry x:Key="IconUpload">M9,16V10H5L12,3L19,10H15V16H9M5,20V18H19V20H5Z</StreamGeometry>
+            <StreamGeometry x:Key="IconFilm">M18,4L20,8H17L15,4H13L15,8H12L10,4H8L10,8H7L5,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V4H18Z</StreamGeometry>
+            <StreamGeometry x:Key="IconResize">M10,21V19H6.41L10.91,14.5L9.5,13.09L5,17.59V14H3V21H10M14.5,10.91L19,6.41V10H21V3H14V5H17.59L13.09,9.5L14.5,10.91Z</StreamGeometry>
+            <StreamGeometry x:Key="IconSliders">M3,17V19H9V17H3M3,5V7H13V5H3M13,21V19H21V17H13V15H11V21H13M7,9V11H3V13H7V15H9V9H7M21,13V11H11V13H21M15,9H17V7H21V5H17V3H15V9Z</StreamGeometry>
+            <StreamGeometry x:Key="IconFile">M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z</StreamGeometry>
+            <StreamGeometry x:Key="IconFolder">M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z</StreamGeometry>
+            <StreamGeometry x:Key="IconServer">M4,1H20A1,1 0 0,1 21,2V6A1,1 0 0,1 20,7H4A1,1 0 0,1 3,6V2A1,1 0 0,1 4,1M4,9H20A1,1 0 0,1 21,10V14A1,1 0 0,1 20,15H4A1,1 0 0,1 3,14V10A1,1 0 0,1 4,9M4,17H20A1,1 0 0,1 21,18V22A1,1 0 0,1 20,23H4A1,1 0 0,1 3,22V18A1,1 0 0,1 4,17M9,5H10V3H9V5M9,13H10V11H9V13M9,21H10V19H9V21M5,3V5H7V3H5M5,11V13H7V11H5M5,19V21H7V19H5Z</StreamGeometry>
+            <StreamGeometry x:Key="IconPlay">M8,5.14V19.14L19,12.14L8,5.14Z</StreamGeometry>
+            <StreamGeometry x:Key="IconPause">M14,19H18V5H14M6,19H10V5H6V19Z</StreamGeometry>
+            <StreamGeometry x:Key="IconResume">M4,5V19L11,12M13,5V19H15V5M18,5V19H20V5</StreamGeometry>
+            <StreamGeometry x:Key="IconClose">M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z</StreamGeometry>
+            <StreamGeometry x:Key="IconRefresh">M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z</StreamGeometry>
+            <StreamGeometry x:Key="IconTrash">M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z</StreamGeometry>
+            <StreamGeometry x:Key="IconCheck">M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z</StreamGeometry>
+            <StreamGeometry x:Key="IconArrowUp">M13,20H11V8L5.5,13.5L4.08,12.08L12,4.16L19.92,12.08L18.5,13.5L13,8V20Z</StreamGeometry>
+            <StreamGeometry x:Key="IconArrowRight">M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z</StreamGeometry>
+            <StreamGeometry x:Key="IconSparkle">M12,2L14.5,9.5L22,12L14.5,14.5L12,22L9.5,14.5L2,12L9.5,9.5L12,2Z</StreamGeometry>
+            <StreamGeometry x:Key="IconNetwork">M15,20A1,1 0 0,0 16,19V18H21A1,1 0 0,0 22,17V15A1,1 0 0,0 21,14H16V13A1,1 0 0,0 15,12H13V9H19A2,2 0 0,0 21,7V3A2,2 0 0,0 19,1H5A2,2 0 0,0 3,3V7A2,2 0 0,0 5,9H11V12H9A1,1 0 0,0 8,13V14H3A1,1 0 0,0 2,15V17A1,1 0 0,0 3,18H8V19A1,1 0 0,0 9,20H15M5,3H19V7H5V3Z</StreamGeometry>
+            <StreamGeometry x:Key="IconPlus">M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z</StreamGeometry>
+
+            <ResourceDictionary.ThemeDictionaries>
+                <!-- ================= LIGHT THEME PALETTE ================= -->
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="WindowBgBrush" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="FrameBgBrush" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="FrameBorderBrush" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="TitleBarBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TitleBarBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569" />
+                    <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+                    <SolidColorBrush x:Key="CardBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="CardBorderHoverBrush" Color="#0284C7" />
+                    <SolidColorBrush x:Key="ConfigDeckBgBrush" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ToolbarBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ToolbarBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="DockBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="DockBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="EmptyRadarBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="EmptyRadarBorderBrush" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="TaskCardBgBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TaskCardBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="PillBgBrush" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="PillBorderBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="AccentCyanBrush" Color="#0284C7" />
+                    <SolidColorBrush x:Key="AccentCyanBgBrush" Color="#EFF6FF" />
+                    <SolidColorBrush x:Key="AccentCyanBorderBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="AccentGreenBrush" Color="#10B981" />
+                    <SolidColorBrush x:Key="AccentGreenDarkBrush" Color="#059669" />
+                    <SolidColorBrush x:Key="AccentGreenBgBrush" Color="#ECFDF5" />
+                    <SolidColorBrush x:Key="AccentGreenBorderBrush" Color="#6EE7B7" />
+                    <SolidColorBrush x:Key="AccentPurpleBrush" Color="#7C3AED" />
+                    <SolidColorBrush x:Key="AccentPurpleBgBrush" Color="#F5F3FF" />
+                    <SolidColorBrush x:Key="AccentPurpleBorderBrush" Color="#C4B5FD" />
+                    <SolidColorBrush x:Key="AccentOrangeBrush" Color="#D97706" />
+                    <SolidColorBrush x:Key="AccentOrangeBgBrush" Color="#FEF3C7" />
+                    <SolidColorBrush x:Key="AccentOrangeBorderBrush" Color="#F59E0B" />
+                    <SolidColorBrush x:Key="AccentRedBrush" Color="#EF4444" />
+                    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="BannerUpdateBgBrush" Color="#EFF6FF" />
+                    <SolidColorBrush x:Key="BannerUpdateBorderBrush" Color="#BFDBFE" />
+                    <SolidColorBrush x:Key="BannerDownloadBgBrush" Color="#ECFDF5" />
+                    <SolidColorBrush x:Key="BannerDownloadBorderBrush" Color="#A7F3D0" />
+                    <SolidColorBrush x:Key="WinBtnHoverBgBrush" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="WinBtnTextBrush" Color="#64748B" />
+                    <SolidColorBrush x:Key="PresetActiveBgBrush" Color="#EFF6FF" />
+                    <SolidColorBrush x:Key="PresetActiveBorderBrush" Color="#0284C7" />
+                    <SolidColorBrush x:Key="PresetActiveTextBrush" Color="#0284C7" />
+                    <SolidColorBrush x:Key="ModalBackdropBrush" Color="#880F172A" />
+                </ResourceDictionary>
+
+                <!-- ================= DARK THEME PALETTE ================= -->
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="WindowBgBrush" Color="#12151E" />
+                    <SolidColorBrush x:Key="FrameBgBrush" Color="#181B26" />
+                    <SolidColorBrush x:Key="FrameBorderBrush" Color="#2E374A" />
+                    <SolidColorBrush x:Key="TitleBarBgBrush" Color="#1E2333" />
+                    <SolidColorBrush x:Key="TitleBarBorderBrush" Color="#2C364B" />
+                    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+                    <SolidColorBrush x:Key="CardBgBrush" Color="#242A3B" />
+                    <SolidColorBrush x:Key="CardBorderBrush" Color="#354159" />
+                    <SolidColorBrush x:Key="CardBorderHoverBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="ConfigDeckBgBrush" Color="#1C202E" />
+                    <SolidColorBrush x:Key="ToolbarBgBrush" Color="#1E2333" />
+                    <SolidColorBrush x:Key="ToolbarBorderBrush" Color="#2C364B" />
+                    <SolidColorBrush x:Key="DockBgBrush" Color="#1E2333" />
+                    <SolidColorBrush x:Key="DockBorderBrush" Color="#2C364B" />
+                    <SolidColorBrush x:Key="EmptyRadarBgBrush" Color="#1C2130" />
+                    <SolidColorBrush x:Key="EmptyRadarBorderBrush" Color="#2E384D" />
+                    <SolidColorBrush x:Key="TaskCardBgBrush" Color="#242A3B" />
+                    <SolidColorBrush x:Key="TaskCardBorderBrush" Color="#354159" />
+                    <SolidColorBrush x:Key="PillBgBrush" Color="#283145" />
+                    <SolidColorBrush x:Key="PillBorderBrush" Color="#37435E" />
+                    <SolidColorBrush x:Key="AccentCyanBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="AccentCyanBgBrush" Color="#1E2F47" />
+                    <SolidColorBrush x:Key="AccentCyanBorderBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="AccentGreenBrush" Color="#34D399" />
+                    <SolidColorBrush x:Key="AccentGreenDarkBrush" Color="#10B981" />
+                    <SolidColorBrush x:Key="AccentGreenBgBrush" Color="#16382C" />
+                    <SolidColorBrush x:Key="AccentGreenBorderBrush" Color="#34D399" />
+                    <SolidColorBrush x:Key="AccentPurpleBrush" Color="#A78BFA" />
+                    <SolidColorBrush x:Key="AccentPurpleBgBrush" Color="#2D234A" />
+                    <SolidColorBrush x:Key="AccentPurpleBorderBrush" Color="#A78BFA" />
+                    <SolidColorBrush x:Key="AccentOrangeBrush" Color="#FBBF24" />
+                    <SolidColorBrush x:Key="AccentOrangeBgBrush" Color="#3D2E14" />
+                    <SolidColorBrush x:Key="AccentOrangeBorderBrush" Color="#FBBF24" />
+                    <SolidColorBrush x:Key="AccentRedBrush" Color="#F87171" />
+                    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#2A3347" />
+                    <SolidColorBrush x:Key="BannerUpdateBgBrush" Color="#1A2438" />
+                    <SolidColorBrush x:Key="BannerUpdateBorderBrush" Color="#2D4163" />
+                    <SolidColorBrush x:Key="BannerDownloadBgBrush" Color="#152E24" />
+                    <SolidColorBrush x:Key="BannerDownloadBorderBrush" Color="#23543F" />
+                    <SolidColorBrush x:Key="WinBtnHoverBgBrush" Color="#2D374D" />
+                    <SolidColorBrush x:Key="WinBtnTextBrush" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="PresetActiveBgBrush" Color="#1E2F47" />
+                    <SolidColorBrush x:Key="PresetActiveBorderBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="PresetActiveTextBrush" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="ModalBackdropBrush" Color="#AA090D16" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+
+    <Application.Styles>
+        <semi:SemiTheme Locale="zh-CN" />
+        <semi:DataGridSemiTheme />
+        <StyleInclude Source="avares://VideoConverter.UI/Styles/CyberTechTheme.axaml" />
+        <Style Selector="TemplatedControl">
+            <Setter Property="FontFamily" Value="{StaticResource AppChineseFont}" />
+        </Style>
+        <Style Selector="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource AppChineseFont}" />
+        </Style>
+    </Application.Styles>
+</Application>

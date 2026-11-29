@@ -1,0 +1,107 @@
+using System;
+using System.Collections.Generic;
+
+namespace VideoConverter.Models;
+
+public class PlatformCapabilities
+{
+    public bool SupportsLocalFilePaths { get; set; }
+    public bool SupportsFolderPicker { get; set; }
+    public bool SupportsLocalFolderOpen { get; set; }
+    public bool SupportsCustomFFmpegPicker { get; set; }
+    public bool SupportsBrowserUpload { get; set; }
+    public bool SupportsServerDirectoryBrowser { get; set; }
+    public bool SupportsDownloadOutput { get; set; }
+    public bool SupportsWindowChrome { get; set; }
+    public bool SupportsSamba { get; set; } = true;
+    public string PlatformLabel { get; set; } = "Desktop";
+}
+
+public class EngineStatusDto
+{
+    public string OperatingSystem { get; set; } = string.Empty;
+    public string Architecture { get; set; } = string.Empty;
+    public string PlatformRid { get; set; } = string.Empty;
+    public bool IsFFmpegAvailable { get; set; }
+    public string? FfmpegLocation { get; set; }
+    public string FfmpegVersion { get; set; } = string.Empty;
+    public bool HasUpdate { get; set; }
+    public string? LatestVersion { get; set; }
+    public bool IsDownloadingFFmpeg { get; set; }
+    public double DownloadProgress { get; set; }
+    public string DownloadStatus { get; set; } = string.Empty;
+    public string? HardwareStatusSummary { get; set; }
+    public HardwareVendor RecommendedVendor { get; set; } = HardwareVendor.CPU;
+    public List<HardwareOption> HardwareOptions { get; set; } = new();
+}
+
+public class TranscodeTaskDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string SourcePath { get; set; } = string.Empty;
+    public string OutputPath { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public VideoFileInfo FileInfo { get; set; } = new();
+    public ConversionTaskStatus Status { get; set; } = ConversionTaskStatus.Ready;
+    public double Progress { get; set; }
+    public double Fps { get; set; }
+    public string Speed { get; set; } = "0.0x";
+    public TimeSpan CurrentTime { get; set; }
+    public string Eta { get; set; } = "--:--";
+    public string ErrorMessage { get; set; } = string.Empty;
+    public string TargetResolution { get; set; } = "保持原始尺寸";
+    public string CodecSummary { get; set; } = "HEVC / MP4";
+    public string EngineBadge { get; set; } = "硬件加速就绪";
+    public string EngineColorHex { get; set; } = "#10B981";
+    public bool SourceDeleted { get; set; }
+    public bool CanDownload { get; set; }
+    public bool IsUploadedSource { get; set; }
+}
+
+public class QueueSnapshotDto
+{
+    public bool IsRunning { get; set; }
+    public bool IsAllPaused { get; set; }
+    public double GlobalProgress { get; set; }
+    public string GlobalSpeed { get; set; } = "0.0x";
+    public string StatusSummary { get; set; } = string.Empty;
+    public List<TranscodeTaskDto> Tasks { get; set; } = new();
+}
+
+public class ServerDirectoryEntry
+{
+    public string Name { get; set; } = string.Empty;
+    public string FullPath { get; set; } = string.Empty;
+    public bool IsDirectory { get; set; }
+    public long SizeBytes { get; set; }
+    public bool IsVideo { get; set; }
+}
+
+public class ServerDirectoryListing
+{
+    public string CurrentPath { get; set; } = string.Empty;
+    public string? ParentPath { get; set; }
+    public List<string> RootPaths { get; set; } = new();
+    public List<ServerDirectoryEntry> Entries { get; set; } = new();
+}
+
+public class StartQueueRequest
+{
+    public ConversionProfile Profile { get; set; } = new();
+    public bool DeleteSourceAfterConversion { get; set; }
+    public bool SaveToSourceDirectory { get; set; } = true;
+    public string? OutputDirectory { get; set; }
+}
+
+public class AddPathsRequest
+{
+    public List<string> Paths { get; set; } = new();
+    public ConversionProfile Profile { get; set; } = new();
+    public bool SaveToSourceDirectory { get; set; } = true;
+    public string? OutputDirectory { get; set; }
+}
+
+public class SetFFmpegPathRequest
+{
+    public string Path { get; set; } = string.Empty;
+}
