@@ -1499,4 +1499,100 @@ public class ServiceTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    private sealed class StubOutputPickerActions : IPlatformFileActions
+    {
+        private readonly string? _outputDir;
+        public StubOutputPickerActions(string? outputDir) => _outputDir = outputDir;
+        public Task<IReadOnlyList<PickedInputFile>> PickVideoFilesAsync() => Task.FromResult<IReadOnlyList<PickedInputFile>>(Array.Empty<PickedInputFile>());
+        public Task<IReadOnlyList<string>> PickLocalFoldersAsync() => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        public Task<string?> PickOutputDirectoryAsync() => Task.FromResult(_outputDir);
+        public Task<string?> PickFFmpegExecutableAsync() => Task.FromResult<string?>(null);
+        public Task OpenOrDownloadOutputAsync(string taskId, string outputPath) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task PickOutputFolder_SelectsLocalDirOnDesktop_AndServerDirInWebMode()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"vc_outpick_{Guid.NewGuid():N}");
+        string subDir = Path.Combine(root, "converted_out");
+        Directory.CreateDirectory(subDir);
+        string videoFile = Path.Combine(root, "src.mp4");
+        File.WriteAllBytes(videoFile, new byte[1024]);
+        string settingsPath = Path.Combine(root, "settings.json");
+
+        try
+        {
+            // 1. Desktop mode: uses PickOutputDirectoryAsync even when SaveToSourceDirectory starts true
+            var settingsService = new AppSettingsService(settingsPath);
+            var desktopCaps = new PlatformCapabilities
+            {
+                SupportsLocalFilePaths = true,
+                SupportsFolderPicker = true,
+                SupportsServerDirectoryBrowser = false
+            };
+            var desktopBackend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                capabilities: desktopCaps,
+                allowedMediaRoots: new[] { root },
+                settingsService: settingsService);
+
+            var desktopVm = new MainViewModel(desktopBackend, new StubOutputPickerActions(subDir), settingsService, autoInitialize: false);
+            await desktopVm.InitializeAsync();
+            await desktopVm.AddVideoFilesAsync(new[] { videoFile });
+
+            Assert.True(desktopVm.CanBrowseOutputDirectory);
+            Assert.True(desktopVm.SaveToSourceDirectory);
+
+            await desktopVm.PickOutputFolderAsync();
+            Assert.Equal(subDir, desktopVm.OutputDirectory);
+            Assert.False(desktopVm.SaveToSourceDirectory);
+            Assert.StartsWith(subDir, desktopVm.Tasks[0].OutputPath, StringComparison.OrdinalIgnoreCase);
+
+            // 2. Web / Server mode: opens server browser in output-directory picker mode
+            var webCaps = new PlatformCapabilities
+            {
+                SupportsFolderPicker = false,
+                SupportsServerDirectoryBrowser = true,
+                SupportsBrowserUpload = true
+            };
+            var webBackend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                capabilities: webCaps,
+                allowedMediaRoots: new[] { root },
+                settingsService: new AppSettingsService(settingsPath + ".web"));
+
+            var webVm = new MainViewModel(webBackend, new StubOutputPickerActions(null), new AppSettingsService(settingsPath + ".web"), autoInitialize: false);
+            await webVm.InitializeAsync();
+            Assert.True(webVm.CanBrowseOutputDirectory);
+            Assert.True(webVm.SaveToSourceDirectory);
+
+            await webVm.PickOutputFolderAsync();
+            Assert.True(webVm.IsServerBrowserOpen);
+            Assert.True(webVm.IsPickingServerOutputDirectory);
+
+            // Navigate into converted_out and confirm as output directory
+            var subEntry = webVm.ServerEntries.First(e => e.IsDirectory && e.Name == "converted_out");
+            await webVm.OpenServerEntryAsync(subEntry);
+            Assert.Equal(subDir, webVm.PreviewServerOutputDirectory);
+
+            webVm.ConfirmServerOutputDirectory();
+            Assert.False(webVm.IsServerBrowserOpen);
+            Assert.False(webVm.IsPickingServerOutputDirectory);
+            Assert.Equal(subDir, webVm.OutputDirectory);
+            Assert.False(webVm.SaveToSourceDirectory);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
 }

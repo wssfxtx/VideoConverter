@@ -269,8 +269,37 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private string _importStatusText = string.Empty;
 
+    public bool CanBrowseOutputDirectory => Capabilities.SupportsFolderPicker || Capabilities.SupportsServerDirectoryBrowser;
+
     [ObservableProperty]
     private bool _isServerBrowserOpen = false;
+
+    [ObservableProperty]
+    private bool _isPickingServerOutputDirectory = false;
+
+    public string ServerBrowserTitle => IsPickingServerOutputDirectory
+        ? "选择服务器输出目录 (Mode C)"
+        : "服务器挂载目录浏览器 (Mode C)";
+
+    public string ServerBrowserHint => IsPickingServerOutputDirectory
+        ? "提示：双击文件夹进入目录，或勾选一个子文件夹后点击「设为输出目录」"
+        : "提示：双击文件夹即可进入目录";
+
+    public string PreviewServerOutputDirectory
+    {
+        get
+        {
+            var checkedDir = ServerEntries.FirstOrDefault(e => e.IsSelected && e.IsDirectory);
+            return checkedDir?.FullPath ?? ServerCurrentPath;
+        }
+    }
+
+    partial void OnIsPickingServerOutputDirectoryChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ServerBrowserTitle));
+        OnPropertyChanged(nameof(ServerBrowserHint));
+        OnPropertyChanged(nameof(PreviewServerOutputDirectory));
+    }
 
     [ObservableProperty]
     private bool _isServerLoading = false;
@@ -1059,11 +1088,25 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     public async Task PickOutputFolderAsync()
     {
-        var dir = await _fileActions.PickOutputDirectoryAsync();
-        if (!string.IsNullOrWhiteSpace(dir))
+        if (Capabilities.SupportsFolderPicker)
         {
-            OutputDirectory = dir;
-            SaveToSourceDirectory = false;
+            var dir = await _fileActions.PickOutputDirectoryAsync();
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                OutputDirectory = dir;
+                SaveToSourceDirectory = false;
+            }
+            return;
+        }
+
+        if (Capabilities.SupportsServerDirectoryBrowser)
+        {
+            IsPickingServerOutputDirectory = true;
+            IsServerBrowserOpen = true;
+            string? initialPath = !string.IsNullOrWhiteSpace(OutputDirectory)
+                ? OutputDirectory
+                : (string.IsNullOrWhiteSpace(ServerCurrentPath) ? null : ServerCurrentPath);
+            await LoadServerDirectoryAsync(initialPath, forceRefresh: false);
         }
     }
 
@@ -1093,6 +1136,7 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     public async Task OpenServerBrowserAsync()
     {
+        IsPickingServerOutputDirectory = false;
         IsServerBrowserOpen = true;
         if (ServerEntries.Count == 0 || string.IsNullOrWhiteSpace(ServerCurrentPath))
         {
@@ -1101,7 +1145,23 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    public void CloseServerBrowser() => IsServerBrowserOpen = false;
+    public void CloseServerBrowser()
+    {
+        IsPickingServerOutputDirectory = false;
+        IsServerBrowserOpen = false;
+    }
+
+    [RelayCommand]
+    public void ConfirmServerOutputDirectory()
+    {
+        string target = PreviewServerOutputDirectory;
+        if (string.IsNullOrWhiteSpace(target)) return;
+
+        OutputDirectory = target;
+        SaveToSourceDirectory = false;
+        IsPickingServerOutputDirectory = false;
+        IsServerBrowserOpen = false;
+    }
 
     [RelayCommand]
     public Task NavigateServerDirectoryAsync(string? path)
@@ -1155,6 +1215,7 @@ public partial class MainViewModel : ViewModelBase
         {
             IsAllServerEntriesSelected = ServerEntries.Count > 0 && ServerEntries.All(e => e.IsSelected);
             OnPropertyChanged(nameof(ServerSelectionSummary));
+            OnPropertyChanged(nameof(PreviewServerOutputDirectory));
         }
         finally
         {

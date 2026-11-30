@@ -1065,6 +1065,15 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 NotifyTaskUpdated(task);
             }
 
+            if (!isSambaOutput)
+            {
+                string? outDir = Path.GetDirectoryName(effectiveOutput);
+                if (!string.IsNullOrWhiteSpace(outDir))
+                {
+                    Directory.CreateDirectory(outDir);
+                }
+            }
+
             var progressNotifySw = Stopwatch.StartNew();
             var progress = new Progress<TranscodeProgress>(p =>
             {
