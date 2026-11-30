@@ -200,7 +200,16 @@ app.MapGet("/api/browse", async (string? path, bool? refresh, ITranscodeBackend 
     Results.Ok(await backend.BrowseServerDirectoryAsync(path, refresh ?? false, ct)));
 
 app.MapPost("/api/queue/server-paths", async (AddPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
-    Results.Ok(await backend.AddServerPathsAsync(req.Paths, req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct)));
+{
+    try
+    {
+        return Results.Ok(await backend.AddServerPathsAsync(req.Paths, req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct));
+    }
+    catch (OperationCanceledException)
+    {
+        return Results.Ok(await backend.GetQueueSnapshotAsync(CancellationToken.None));
+    }
+});
 
 app.MapPost("/api/queue/upload", async (HttpRequest httpReq, ITranscodeBackend backend, CancellationToken ct) =>
 {
@@ -209,27 +218,34 @@ app.MapPost("/api/queue/upload", async (HttpRequest httpReq, ITranscodeBackend b
         return Results.BadRequest("Expected multipart/form-data.");
     }
 
-    var form = await httpReq.ReadFormAsync(ct);
-    var profile = new ConversionProfile();
-    if (form.TryGetValue("profile", out var profileJson) && !string.IsNullOrWhiteSpace(profileJson))
+    try
     {
-        profile = JsonSerializer.Deserialize<ConversionProfile>(profileJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new ConversionProfile();
-    }
-
-    var pickedFiles = new List<PickedInputFile>();
-    foreach (var formFile in form.Files)
-    {
-        var captured = formFile;
-        pickedFiles.Add(new PickedInputFile
+        var form = await httpReq.ReadFormAsync(ct);
+        var profile = new ConversionProfile();
+        if (form.TryGetValue("profile", out var profileJson) && !string.IsNullOrWhiteSpace(profileJson))
         {
-            FileName = captured.FileName,
-            SizeBytes = captured.Length,
-            OpenReadAsync = _ => Task.FromResult(captured.OpenReadStream())
-        });
-    }
+            profile = JsonSerializer.Deserialize<ConversionProfile>(profileJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new ConversionProfile();
+        }
 
-    var snapshot = await backend.AddUploadedFilesAsync(pickedFiles, profile, saveToSource: true, outputDir: null, ct: ct);
-    return Results.Ok(snapshot);
+        var pickedFiles = new List<PickedInputFile>();
+        foreach (var formFile in form.Files)
+        {
+            var captured = formFile;
+            pickedFiles.Add(new PickedInputFile
+            {
+                FileName = captured.FileName,
+                SizeBytes = captured.Length,
+                OpenReadAsync = _ => Task.FromResult(captured.OpenReadStream())
+            });
+        }
+
+        var snapshot = await backend.AddUploadedFilesAsync(pickedFiles, profile, saveToSource: true, outputDir: null, ct: ct);
+        return Results.Ok(snapshot);
+    }
+    catch (OperationCanceledException)
+    {
+        return Results.Ok(await backend.GetQueueSnapshotAsync(CancellationToken.None));
+    }
 }).DisableAntiforgery();
 
 app.MapPost("/api/queue/start", async (StartQueueRequest req, ITranscodeBackend backend) =>
@@ -265,6 +281,12 @@ app.MapPost("/api/queue/clear-completed", async (ITranscodeBackend backend, Canc
 app.MapPost("/api/queue/clear-all", async (ITranscodeBackend backend, CancellationToken ct) =>
 {
     await backend.ClearAllAsync(ct);
+    return Results.Ok();
+});
+
+app.MapPost("/api/queue/cancel-import", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.CancelImportAsync(ct);
     return Results.Ok();
 });
 
@@ -340,7 +362,16 @@ app.MapGet("/api/samba/browse", async (string serverId, string? shareName, strin
 });
 
 app.MapPost("/api/samba/queue", async (AddSambaPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
-    Results.Ok(await backend.AddSambaPathsAsync(req, ct)));
+{
+    try
+    {
+        return Results.Ok(await backend.AddSambaPathsAsync(req, ct));
+    }
+    catch (OperationCanceledException)
+    {
+        return Results.Ok(await backend.GetQueueSnapshotAsync(CancellationToken.None));
+    }
+});
 
 app.MapHub<TranscodeHub>("/hubs/transcode");
 

@@ -347,6 +347,9 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     public async Task ClearAllAsync(CancellationToken ct = default)
         => await _http.PostAsync("api/queue/clear-all", null, ct);
 
+    public async Task CancelImportAsync(CancellationToken ct = default)
+        => await _http.PostAsync("api/queue/cancel-import", null, ct);
+
     public async Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
     {
         var req = new ReorderTasksRequest { TaskIds = taskIds.ToList() };

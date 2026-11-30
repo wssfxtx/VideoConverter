@@ -34,6 +34,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private readonly object _probeCacheIoLock = new();
 
     private CancellationTokenSource? _queueCts;
+    private CancellationTokenSource? _importCts;
+    private readonly object _importLock = new();
     private bool _isRunning;
     private bool _isAllPaused;
     private double _globalProgress;
@@ -378,6 +380,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
 
         bool addedAny = false;
+        bool cancelled = false;
+        bool probeCacheUpdated = false;
+        using var linkedCts = CreateImportCts(ct);
+        var importCt = linkedCts.Token;
+
         try
         {
             var filesToAdd = await Task.Run(() =>
@@ -385,10 +392,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 var collected = new List<string>();
                 foreach (var p in inputList)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    importCt.ThrowIfCancellationRequested();
                     var found = _fileDiscoveryService.FindVideoFiles(p, recursive: true);
                     foreach (var f in found)
                     {
+                        importCt.ThrowIfCancellationRequested();
                         if (!existingPaths.Contains(f))
                         {
                             existingPaths.Add(f);
@@ -397,7 +405,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     }
                 }
                 return collected;
-            }, ct);
+            }, importCt);
 
             string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
             string? targetDir = saveToSource || string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
@@ -406,11 +414,10 @@ public class LocalTranscodeBackend : ITranscodeBackend
             if (total > 0)
             {
                 var sw = Stopwatch.StartNew();
-                bool probeCacheUpdated = false;
 
                 for (int i = 0; i < total; i++)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    importCt.ThrowIfCancellationRequested();
                     string filePath = filesToAdd[i];
                     _importProgress = (i * 100.0) / total;
                     _importStatusText = $"正在读取视频信息 ({i + 1}/{total}): {Path.GetFileName(filePath)}";
@@ -420,12 +427,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         sw.Restart();
                     }
 
-                    var (probeInfo, fromCache) = await ProbeWithCacheAsync(filePath, ct);
+                    var (probeInfo, fromCache) = await ProbeWithCacheAsync(filePath, importCt);
                     if (!fromCache)
                     {
                         probeCacheUpdated = true;
                     }
 
+                    importCt.ThrowIfCancellationRequested();
                     string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir);
 
                     var dto = new TranscodeTaskDto
@@ -457,15 +465,19 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         sw.Restart();
                     }
                 }
-
-                if (probeCacheUpdated)
-                {
-                    SaveProbeCache();
-                }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
         }
         finally
         {
+            if (probeCacheUpdated)
+            {
+                SaveProbeCache();
+            }
+            ReleaseImportCts(linkedCts);
             _isImporting = false;
             _importProgress = 0;
             _importStatusText = string.Empty;
@@ -474,6 +486,10 @@ public class LocalTranscodeBackend : ITranscodeBackend
         if (addedAny)
         {
             UpdateSummaryText();
+        }
+        if (cancelled)
+        {
+            _statusSummary = addedAny ? $"{_statusSummary} (已取消剩余导入)" : "已取消文件导入";
         }
 
         var snapshot = BuildSnapshot();
@@ -652,10 +668,14 @@ public class LocalTranscodeBackend : ITranscodeBackend
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
 
         bool addedAny = false;
+        bool cancelled = false;
+        using var linkedCts = CreateImportCts(ct);
+        var importCt = linkedCts.Token;
+
         try
         {
             string shareName = string.IsNullOrWhiteSpace(request.ShareName) ? server.ShareName : request.ShareName;
-            var discovered = await _sambaService.FindVideoFilesAsync(server, shareName, request.Paths, recursive: true, ct);
+            var discovered = await _sambaService.FindVideoFilesAsync(server, shareName, request.Paths, recursive: true, importCt);
 
             HashSet<string> existingPaths;
             lock (_tasksLock)
@@ -676,7 +696,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < total; i++)
             {
-                ct.ThrowIfCancellationRequested();
+                importCt.ThrowIfCancellationRequested();
                 var entry = entriesToAdd[i];
 
                 string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir);
@@ -715,8 +735,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
         finally
         {
+            ReleaseImportCts(linkedCts);
             _isImporting = false;
             _importProgress = 0;
             _importStatusText = string.Empty;
@@ -725,6 +750,10 @@ public class LocalTranscodeBackend : ITranscodeBackend
         if (addedAny)
         {
             UpdateSummaryText();
+        }
+        if (cancelled)
+        {
+            _statusSummary = addedAny ? $"{_statusSummary} (已取消剩余导入)" : "已取消 Samba 文件导入";
         }
         var snapshot = BuildSnapshot();
         QueueSnapshotReceived?.Invoke(snapshot);
@@ -1165,6 +1194,44 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _globalProgress = 0;
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public Task CancelImportAsync(CancellationToken ct = default)
+    {
+        CancellationTokenSource? toCancel;
+        lock (_importLock)
+        {
+            toCancel = _importCts;
+        }
+        try { toCancel?.Cancel(); } catch { }
+
+        _isImporting = false;
+        _importProgress = 0;
+        _importStatusText = string.Empty;
+        _statusSummary = "已取消文件导入";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        return Task.CompletedTask;
+    }
+
+    private CancellationTokenSource CreateImportCts(CancellationToken externalCt)
+    {
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        lock (_importLock)
+        {
+            _importCts = linked;
+        }
+        return linked;
+    }
+
+    private void ReleaseImportCts(CancellationTokenSource linked)
+    {
+        lock (_importLock)
+        {
+            if (ReferenceEquals(_importCts, linked))
+            {
+                _importCts = null;
+            }
+        }
     }
 
     public Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)

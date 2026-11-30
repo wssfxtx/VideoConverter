@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Styling;
@@ -303,6 +304,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private bool _isSyncingSelectAll;
+    private CancellationTokenSource? _importCts;
 
     [ObservableProperty]
     private string _sambaStatusMessage = "选择左侧已保存的 Samba 服务器，或点击“新增服务器”进行挂载";
@@ -879,19 +881,14 @@ public partial class MainViewModel : ViewModelBase
         }
 
         // Browser WASM upload path (Mode C)
-        IsUploadingFiles = true;
-        UploadProgress = 0;
-        StatusSummary = $"正在上传 {picked.Count} 个视频到转码服务器...";
-        try
-        {
-            var progress = new Progress<double>(p => UploadProgress = p);
-            var snapshot = await _backend.AddUploadedFilesAsync(picked, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, progress);
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        finally
-        {
-            IsUploadingFiles = false;
-        }
+        await RunCancellableImportAsync(
+            ct =>
+            {
+                var progress = new Progress<double>(p => UploadProgress = p);
+                return _backend.AddUploadedFilesAsync(picked, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, progress, ct);
+            },
+            $"正在上传 {picked.Count} 个视频到转码服务器...",
+            isUpload: true);
     }
 
     [RelayCommand]
@@ -933,21 +930,10 @@ public partial class MainViewModel : ViewModelBase
         ApplyEngineStatus(status);
     }
 
-    public async Task AddVideoFilesAsync(IEnumerable<string> paths)
-    {
-        IsImportingFiles = true;
-        ImportProgress = 0;
-        ImportStatusText = "正在扫描文件夹中的视频文件...";
-        try
-        {
-            var snapshot = await _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        finally
-        {
-            IsImportingFiles = false;
-        }
-    }
+    public Task AddVideoFilesAsync(IEnumerable<string> paths)
+        => RunCancellableImportAsync(
+            ct => _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, ct),
+            "正在扫描文件夹中的视频文件...");
 
     // ================= MODE C: SERVER DIRECTORY BROWSER =================
     [RelayCommand]
@@ -1056,18 +1042,9 @@ public partial class MainViewModel : ViewModelBase
         }
 
         IsServerBrowserOpen = false;
-        IsImportingFiles = true;
-        ImportProgress = 0;
-        ImportStatusText = $"正在扫描所选 {selected.Count} 个条目并读取视频信息...";
-        try
-        {
-            var snapshot = await _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        finally
-        {
-            IsImportingFiles = false;
-        }
+        await RunCancellableImportAsync(
+            ct => _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, ct),
+            $"正在扫描所选 {selected.Count} 个条目并读取视频信息...");
     }
 
     [RelayCommand]
@@ -1075,18 +1052,9 @@ public partial class MainViewModel : ViewModelBase
     {
         if (string.IsNullOrWhiteSpace(ServerCurrentPath)) return;
         IsServerBrowserOpen = false;
-        IsImportingFiles = true;
-        ImportProgress = 0;
-        ImportStatusText = $"正在递归扫描目录 {ServerCurrentPath}...";
-        try
-        {
-            var snapshot = await _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        finally
-        {
-            IsImportingFiles = false;
-        }
+        await RunCancellableImportAsync(
+            ct => _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, ct),
+            $"正在递归扫描目录 {ServerCurrentPath}...");
     }
 
     // ================= MULTI-SERVER SAMBA MANAGER & BROWSER =================
@@ -1404,32 +1372,25 @@ public partial class MainViewModel : ViewModelBase
         string share = string.IsNullOrWhiteSpace(SambaCurrentShare) ? selected[0].ShareName : SambaCurrentShare;
         IsSambaBrowserOpen = false;
         IsSambaLoading = true;
-        IsImportingFiles = true;
-        ImportProgress = 0;
-        ImportStatusText = $"正在扫描所选 {selected.Count} 个 Samba 条目...";
-        SambaStatusMessage = ImportStatusText;
+        SambaStatusMessage = $"正在扫描所选 {selected.Count} 个 Samba 条目...";
         try
         {
-            var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
-            {
-                ServerId = SelectedSambaServer.Id,
-                ShareName = share,
-                Paths = selected.Select(s => s.RelativePath).ToList(),
-                Profile = BuildCurrentProfile(),
-                SaveToSourceDirectory = SaveToSourceDirectory,
-                OutputDirectory = OutputDirectory
-            });
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        catch (Exception ex)
-        {
-            SambaStatusMessage = $"添加失败: {ex.Message}";
-            StatusSummary = SambaStatusMessage;
+            await RunCancellableImportAsync(
+                ct => _backend.AddSambaPathsAsync(new AddSambaPathsRequest
+                {
+                    ServerId = SelectedSambaServer.Id,
+                    ShareName = share,
+                    Paths = selected.Select(s => s.RelativePath).ToList(),
+                    Profile = BuildCurrentProfile(),
+                    SaveToSourceDirectory = SaveToSourceDirectory,
+                    OutputDirectory = OutputDirectory
+                }, ct),
+                SambaStatusMessage,
+                onError: ex => SambaStatusMessage = $"添加失败: {ex.Message}");
         }
         finally
         {
             IsSambaLoading = false;
-            IsImportingFiles = false;
         }
     }
 
@@ -1439,32 +1400,90 @@ public partial class MainViewModel : ViewModelBase
         if (SelectedSambaServer == null || string.IsNullOrWhiteSpace(SambaCurrentShare)) return;
         IsSambaBrowserOpen = false;
         IsSambaLoading = true;
-        IsImportingFiles = true;
-        ImportProgress = 0;
-        ImportStatusText = "正在递归扫描当前 Samba 目录中的视频文件...";
-        SambaStatusMessage = ImportStatusText;
+        SambaStatusMessage = "正在递归扫描当前 Samba 目录中的视频文件...";
         try
         {
-            var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
-            {
-                ServerId = SelectedSambaServer.Id,
-                ShareName = SambaCurrentShare,
-                Paths = new List<string> { SambaCurrentPath },
-                Profile = BuildCurrentProfile(),
-                SaveToSourceDirectory = SaveToSourceDirectory,
-                OutputDirectory = OutputDirectory
-            });
-            await FinalizeImportedSnapshotAsync(snapshot);
-        }
-        catch (Exception ex)
-        {
-            SambaStatusMessage = $"导入失败: {ex.Message}";
-            StatusSummary = SambaStatusMessage;
+            await RunCancellableImportAsync(
+                ct => _backend.AddSambaPathsAsync(new AddSambaPathsRequest
+                {
+                    ServerId = SelectedSambaServer.Id,
+                    ShareName = SambaCurrentShare,
+                    Paths = new List<string> { SambaCurrentPath },
+                    Profile = BuildCurrentProfile(),
+                    SaveToSourceDirectory = SaveToSourceDirectory,
+                    OutputDirectory = OutputDirectory
+                }, ct),
+                SambaStatusMessage,
+                onError: ex => SambaStatusMessage = $"导入失败: {ex.Message}");
         }
         finally
         {
             IsSambaLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task CancelImportAsync()
+    {
+        try { _importCts?.Cancel(); } catch { }
+        IsImportingFiles = false;
+        IsUploadingFiles = false;
+        ImportProgress = 0;
+        ImportStatusText = string.Empty;
+        StatusSummary = "正在取消文件导入...";
+        try
+        {
+            await _backend.CancelImportAsync();
+        }
+        catch { }
+    }
+
+    private async Task RunCancellableImportAsync(
+        Func<CancellationToken, Task<QueueSnapshotDto>> action,
+        string initialStatus,
+        bool isUpload = false,
+        Action<Exception>? onError = null)
+    {
+        var cts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _importCts, cts);
+        try { prev?.Cancel(); } catch { }
+
+        if (isUpload)
+        {
+            IsUploadingFiles = true;
+            UploadProgress = 0;
+            StatusSummary = initialStatus;
+        }
+        else
+        {
+            IsImportingFiles = true;
+            ImportProgress = 0;
+            ImportStatusText = initialStatus;
+        }
+
+        try
+        {
+            var snapshot = await action(cts.Token);
+            await FinalizeImportedSnapshotAsync(snapshot);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusSummary = isUpload ? "已取消上传" : "已取消文件导入";
+        }
+        catch (Exception ex) when (onError != null)
+        {
+            onError(ex);
+            StatusSummary = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_importCts, cts))
+            {
+                _importCts = null;
+            }
+            cts.Dispose();
             IsImportingFiles = false;
+            IsUploadingFiles = false;
         }
     }
 

@@ -1076,4 +1076,82 @@ public class ServiceTests
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
         }
     }
+
+    private sealed class SlowProbeFFmpegService : IFFmpegService
+    {
+        private readonly Func<Task>? _onFirstProbe;
+        private int _count;
+
+        public SlowProbeFFmpegService(Func<Task>? onFirstProbe) => _onFirstProbe = onFirstProbe;
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+        public async Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default)
+        {
+            int idx = Interlocked.Increment(ref _count);
+            if (idx == 1 && _onFirstProbe != null)
+            {
+                await _onFirstProbe();
+            }
+            await Task.Delay(100, ct);
+            return new VideoFileInfo
+            {
+                FilePath = filePath,
+                FileName = Path.GetFileName(filePath),
+                FileSizeBytes = 1024,
+                Duration = TimeSpan.FromSeconds(5),
+                Width = 1920,
+                Height = 1080
+            };
+        }
+        public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
+            => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task MainViewModel_CancelImport_StopsRemainingScanCleanly()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_cancel_imp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        for (int i = 0; i < 6; i++)
+        {
+            File.WriteAllBytes(Path.Combine(dir, $"clip_{i}.mp4"), new byte[128]);
+        }
+
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"vc_cancel_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var firstStarted = new TaskCompletionSource();
+            var slowFfmpeg = new SlowProbeFFmpegService(() =>
+            {
+                firstStarted.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                slowFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath));
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), new AppSettingsService(settingsPath), autoInitialize: false);
+            await vm.InitializeAsync();
+
+            var importTask = vm.AddVideoFilesAsync(new[] { dir });
+            await firstStarted.Task;
+            await vm.CancelImportCommand.ExecuteAsync(null);
+            await importTask;
+
+            Assert.False(vm.IsImportingFiles);
+            Assert.True(vm.Tasks.Count < 6);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
 }

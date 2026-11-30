@@ -115,13 +115,19 @@
                     <Border IsVisible="{Binding IsUploadingFiles}"
                             Background="{DynamicResource BannerUpdateBgBrush}" BorderBrush="{DynamicResource BannerUpdateBorderBrush}" BorderThickness="0,0,0,1"
                             Padding="14,8">
-                        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto">
                             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource IconUpload}" Width="13" Height="13" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="正在上传视频至 Linux 转码服务端..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding UploadProgress, StringFormat='{}{0:F0}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" />
-                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding UploadProgress}" Maximum="100"
+                            <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding UploadProgress, StringFormat='{}{0:F0}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                            <Button Grid.Row="0" Grid.Column="3" Command="{Binding CancelImportCommand}" Height="22" Padding="8,2" FontSize="10" VerticalAlignment="Center" ToolTip.Tip="取消当前上传">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <PathIcon Data="{StaticResource IconClose}" Width="9" Height="9" />
+                                    <TextBlock Text="取消" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding UploadProgress}" Maximum="100"
                                          Height="4" Foreground="{DynamicResource AccentCyanBrush}" Background="{DynamicResource ProgressTrackBrush}" Margin="0,6,0,0" CornerRadius="2" />
                         </Grid>
                     </Border>
@@ -129,13 +135,19 @@
                     <Border IsVisible="{Binding IsImportingFiles}"
                             Background="{DynamicResource BannerUpdateBgBrush}" BorderBrush="{DynamicResource BannerUpdateBorderBrush}" BorderThickness="0,0,0,1"
                             Padding="14,8">
-                        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto">
                             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource IconFolder}" Width="13" Height="13" Foreground="{DynamicResource AccentOrangeBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding ImportStatusText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding ImportProgress, StringFormat='{}{0:F0}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentOrangeBrush}" VerticalAlignment="Center" />
-                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding ImportProgress}" Maximum="100"
+                            <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding ImportProgress, StringFormat='{}{0:F0}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentOrangeBrush}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                            <Button Grid.Row="0" Grid.Column="3" Command="{Binding CancelImportCommand}" Height="22" Padding="8,2" FontSize="10" VerticalAlignment="Center" ToolTip.Tip="取消当前目录导入">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <PathIcon Data="{StaticResource IconClose}" Width="9" Height="9" />
+                                    <TextBlock Text="取消导入" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="4" Value="{Binding ImportProgress}" Maximum="100"
                                          Height="4" Foreground="{DynamicResource AccentOrangeBrush}" Background="{DynamicResource ProgressTrackBrush}" Margin="0,6,0,0" CornerRadius="2" />
                         </Grid>
                     </Border>
