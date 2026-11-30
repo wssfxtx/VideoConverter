@@ -151,6 +151,39 @@ public partial class MainViewModel : ViewModelBase
     private ObservableCollection<TaskItemViewModel> _tasks = new();
 
     [ObservableProperty]
+    private string _sortColumn = string.Empty;
+
+    [ObservableProperty]
+    private bool _sortAscending = true;
+
+    [ObservableProperty]
+    private string _sortHintText = "点击任意表头可排序，系统将严格按当前列表顺序依次转码";
+
+    public bool IsSortedByStatus => SortColumn == "Status";
+    public bool IsSortedByFileName => SortColumn == "FileName";
+    public bool IsSortedBySourcePath => SortColumn == "SourcePath";
+    public bool IsSortedBySize => SortColumn == "Size";
+    public bool IsSortedByOutputSize => SortColumn == "OutputSize";
+    public bool IsSortedByResolution => SortColumn == "Resolution";
+    public bool IsSortedByProgress => SortColumn == "Progress";
+    public bool IsSortDescending => !SortAscending;
+
+    partial void OnSortColumnChanged(string value) => NotifySortIndicators();
+    partial void OnSortAscendingChanged(bool value) => NotifySortIndicators();
+
+    private void NotifySortIndicators()
+    {
+        OnPropertyChanged(nameof(IsSortedByStatus));
+        OnPropertyChanged(nameof(IsSortedByFileName));
+        OnPropertyChanged(nameof(IsSortedBySourcePath));
+        OnPropertyChanged(nameof(IsSortedBySize));
+        OnPropertyChanged(nameof(IsSortedByOutputSize));
+        OnPropertyChanged(nameof(IsSortedByResolution));
+        OnPropertyChanged(nameof(IsSortedByProgress));
+        OnPropertyChanged(nameof(IsSortDescending));
+    }
+
+    [ObservableProperty]
     private bool _isRunning = false;
 
     [ObservableProperty]
@@ -469,7 +502,6 @@ public partial class MainViewModel : ViewModelBase
             StatusSummary = snapshot.StatusSummary;
         }
 
-        var existingById = Tasks.ToDictionary(t => t.Id);
         var incomingIds = snapshot.Tasks.Select(t => t.Id).ToHashSet();
 
         for (int i = Tasks.Count - 1; i >= 0; i--)
@@ -481,12 +513,19 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        foreach (var dto in snapshot.Tasks)
+        var existingById = Tasks.ToDictionary(t => t.Id);
+        for (int targetIdx = 0; targetIdx < snapshot.Tasks.Count; targetIdx++)
         {
+            var dto = snapshot.Tasks[targetIdx];
             if (existingById.TryGetValue(dto.Id, out var existing))
             {
                 existing.ApplyDto(dto);
                 existing.IsDarkTheme = IsDarkTheme;
+                int currentIdx = Tasks.IndexOf(existing);
+                if (currentIdx >= 0 && currentIdx != targetIdx)
+                {
+                    Tasks.Move(currentIdx, targetIdx);
+                }
             }
             else
             {
@@ -495,7 +534,14 @@ public partial class MainViewModel : ViewModelBase
                     IsDarkTheme = IsDarkTheme
                 };
                 vm.RemoveRequested += OnTaskRemoveRequested;
-                Tasks.Add(vm);
+                if (targetIdx < Tasks.Count)
+                {
+                    Tasks.Insert(targetIdx, vm);
+                }
+                else
+                {
+                    Tasks.Add(vm);
+                }
             }
         }
 
@@ -783,7 +829,7 @@ public partial class MainViewModel : ViewModelBase
         {
             var progress = new Progress<double>(p => UploadProgress = p);
             var snapshot = await _backend.AddUploadedFilesAsync(picked, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory, progress);
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         finally
         {
@@ -838,7 +884,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var snapshot = await _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         finally
         {
@@ -928,7 +974,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var snapshot = await _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         finally
         {
@@ -947,7 +993,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var snapshot = await _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         finally
         {
@@ -1206,7 +1252,7 @@ public partial class MainViewModel : ViewModelBase
                 SaveToSourceDirectory = SaveToSourceDirectory,
                 OutputDirectory = OutputDirectory
             });
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         catch (Exception ex)
         {
@@ -1241,7 +1287,7 @@ public partial class MainViewModel : ViewModelBase
                 SaveToSourceDirectory = SaveToSourceDirectory,
                 OutputDirectory = OutputDirectory
             });
-            ApplyQueueSnapshot(snapshot);
+            await FinalizeImportedSnapshotAsync(snapshot);
         }
         catch (Exception ex)
         {
@@ -1263,6 +1309,90 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    public async Task SortByColumnAsync(string column)
+    {
+        if (string.IsNullOrWhiteSpace(column)) return;
+        if (string.Equals(SortColumn, column, StringComparison.Ordinal))
+        {
+            SortAscending = !SortAscending;
+        }
+        else
+        {
+            SortColumn = column;
+            SortAscending = true;
+        }
+
+        await ApplyCurrentSortAsync();
+    }
+
+    private async Task ApplyCurrentSortAsync()
+    {
+        if (string.IsNullOrWhiteSpace(SortColumn) || Tasks.Count == 0) return;
+
+        IOrderedEnumerable<TaskItemViewModel> ordered = SortColumn switch
+        {
+            "Status" => SortAscending
+                ? Tasks.OrderBy(t => (int)t.Status)
+                : Tasks.OrderByDescending(t => (int)t.Status),
+            "FileName" => SortAscending
+                ? Tasks.OrderBy(t => t.FileName, StringComparer.OrdinalIgnoreCase)
+                : Tasks.OrderByDescending(t => t.FileName, StringComparer.OrdinalIgnoreCase),
+            "SourcePath" => SortAscending
+                ? Tasks.OrderBy(t => t.SourcePath, StringComparer.OrdinalIgnoreCase)
+                : Tasks.OrderByDescending(t => t.SourcePath, StringComparer.OrdinalIgnoreCase),
+            "Size" => SortAscending
+                ? Tasks.OrderBy(t => t.FileInfo.FileSizeBytes)
+                : Tasks.OrderByDescending(t => t.FileInfo.FileSizeBytes),
+            "OutputSize" => SortAscending
+                ? Tasks.OrderBy(t => t.HasOutputSize ? t.OutputSizeBytes : long.MaxValue)
+                : Tasks.OrderByDescending(t => t.HasOutputSize ? t.OutputSizeBytes : -1L),
+            "Resolution" => SortAscending
+                ? Tasks.OrderBy(t => t.FileInfo.Width * 100000L + t.FileInfo.Height)
+                : Tasks.OrderByDescending(t => t.FileInfo.Width * 100000L + t.FileInfo.Height),
+            "Progress" => SortAscending
+                ? Tasks.OrderBy(t => t.Progress)
+                : Tasks.OrderByDescending(t => t.Progress),
+            _ => Tasks.OrderBy(t => t.FileName, StringComparer.OrdinalIgnoreCase)
+        };
+
+        var sortedList = ordered.ToList();
+        for (int i = 0; i < sortedList.Count; i++)
+        {
+            int cur = Tasks.IndexOf(sortedList[i]);
+            if (cur >= 0 && cur != i)
+            {
+                Tasks.Move(cur, i);
+            }
+        }
+
+        string colLabel = SortColumn switch
+        {
+            "Status" => "状态",
+            "FileName" => "文件名",
+            "SourcePath" => "路径",
+            "Size" => "源文件大小",
+            "OutputSize" => "输出大小",
+            "Resolution" => "分辨率/规格",
+            "Progress" => "进度",
+            _ => SortColumn
+        };
+        string dirLabel = SortAscending ? "升序 ↑" : "降序 ↓";
+        SortHintText = $"当前排序: {colLabel} ({dirLabel}) · 将严格按此顺序依次转码";
+
+        var ids = sortedList.Select(t => t.Id).ToList();
+        await _backend.ReorderTasksAsync(ids);
+    }
+
+    private async Task FinalizeImportedSnapshotAsync(QueueSnapshotDto snapshot)
+    {
+        ApplyQueueSnapshot(snapshot);
+        if (!string.IsNullOrWhiteSpace(SortColumn))
+        {
+            await ApplyCurrentSortAsync();
+        }
+    }
+
+    [RelayCommand]
     public async Task StartAllAsync()
     {
         await _backend.StartAllAsync(new StartQueueRequest
@@ -1270,7 +1400,8 @@ public partial class MainViewModel : ViewModelBase
             Profile = BuildCurrentProfile(),
             DeleteSourceAfterConversion = DeleteSourceAfterConversion,
             SaveToSourceDirectory = SaveToSourceDirectory,
-            OutputDirectory = OutputDirectory
+            OutputDirectory = OutputDirectory,
+            TaskOrderIds = Tasks.Select(t => t.Id).ToList()
         });
     }
 

@@ -347,6 +347,14 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     public async Task ClearAllAsync(CancellationToken ct = default)
         => await _http.PostAsync("api/queue/clear-all", null, ct);
 
+    public async Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
+    {
+        var req = new ReorderTasksRequest { TaskIds = taskIds.ToList() };
+        var resp = await _http.PostAsJsonAsync("api/queue/reorder", req, VideoConverterJsonContext.Default.ReorderTasksRequest, ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
+    }
+
     public async Task RefreshPendingTasksAsync(ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default)
     {
         var req = new AddPathsRequest

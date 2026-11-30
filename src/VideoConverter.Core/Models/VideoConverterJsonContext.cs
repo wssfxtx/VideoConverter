@@ -17,6 +17,7 @@ namespace VideoConverter.Models;
 [JsonSerializable(typeof(ServerDirectoryEntry))]
 [JsonSerializable(typeof(ServerDirectoryListing))]
 [JsonSerializable(typeof(StartQueueRequest))]
+[JsonSerializable(typeof(ReorderTasksRequest))]
 [JsonSerializable(typeof(AddPathsRequest))]
 [JsonSerializable(typeof(SetFFmpegPathRequest))]
 [JsonSerializable(typeof(SambaServerConfig))]

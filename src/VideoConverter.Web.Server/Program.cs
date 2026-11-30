@@ -268,6 +268,9 @@ app.MapPost("/api/queue/clear-all", async (ITranscodeBackend backend, Cancellati
     return Results.Ok();
 });
 
+app.MapPost("/api/queue/reorder", async (ReorderTasksRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.ReorderTasksAsync(req.TaskIds, ct)));
+
 app.MapPost("/api/queue/refresh", async (AddPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
 {
     await backend.RefreshPendingTasksAsync(req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct);

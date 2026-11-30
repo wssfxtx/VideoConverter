@@ -95,6 +95,12 @@ public class StartQueueRequest
     public bool DeleteSourceAfterConversion { get; set; }
     public bool SaveToSourceDirectory { get; set; } = true;
     public string? OutputDirectory { get; set; }
+    public List<string>? TaskOrderIds { get; set; }
+}
+
+public class ReorderTasksRequest
+{
+    public List<string> TaskIds { get; set; } = new();
 }
 
 public class AddPathsRequest

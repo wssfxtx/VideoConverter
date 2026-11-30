@@ -777,6 +777,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
         List<TranscodeTaskDto> pendingTasks;
         lock (_tasksLock)
         {
+            if (request.TaskOrderIds is { Count: > 0 })
+            {
+                ApplyTaskOrderLocked(request.TaskOrderIds);
+            }
+
             pendingTasks = _tasks.Where(t =>
                 t.Status == ConversionTaskStatus.Ready ||
                 t.Status == ConversionTaskStatus.Failed ||
@@ -1160,6 +1165,38 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _globalProgress = 0;
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
+    {
+        lock (_tasksLock)
+        {
+            ApplyTaskOrderLocked(taskIds);
+        }
+
+        var snapshot = BuildSnapshot();
+        QueueSnapshotReceived?.Invoke(snapshot);
+        return Task.FromResult(snapshot);
+    }
+
+    private void ApplyTaskOrderLocked(IReadOnlyList<string> orderedIds)
+    {
+        if (orderedIds.Count == 0 || _tasks.Count <= 1) return;
+
+        var orderRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < orderedIds.Count; i++)
+        {
+            orderRank.TryAdd(orderedIds[i], i);
+        }
+
+        var reordered = _tasks
+            .Select((task, originalIdx) => (Task: task, Rank: orderRank.TryGetValue(task.Id, out int r) ? r : orderedIds.Count + originalIdx))
+            .OrderBy(x => x.Rank)
+            .Select(x => x.Task)
+            .ToList();
+
+        _tasks.Clear();
+        _tasks.AddRange(reordered);
     }
 
     public Task RefreshPendingTasksAsync(ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default)

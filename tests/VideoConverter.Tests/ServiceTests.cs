@@ -885,4 +885,89 @@ public class ServiceTests
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
         }
     }
+
+    private sealed class OrderRecordingFFmpegService : IFFmpegService
+    {
+        public List<string> TranscodedInputs { get; } = new();
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default)
+        {
+            long size = File.Exists(filePath) ? new FileInfo(filePath).Length : 0;
+            return Task.FromResult(new VideoFileInfo
+            {
+                FilePath = filePath,
+                FileName = Path.GetFileName(filePath),
+                FileSizeBytes = size,
+                Duration = TimeSpan.FromSeconds(5),
+                Width = 1920,
+                Height = 1080
+            });
+        }
+        public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
+        {
+            TranscodedInputs.Add(Path.GetFileName(inputPath));
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task TaskTableSort_ReordersBackendQueueAndTranscodesInSortedOrder()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_sort_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string smallFile = Path.Combine(dir, "b_small.mp4");
+        string largeFile = Path.Combine(dir, "a_large.mp4");
+        string midFile = Path.Combine(dir, "c_mid.mp4");
+        File.WriteAllBytes(smallFile, new byte[10]);
+        File.WriteAllBytes(midFile, new byte[50]);
+        File.WriteAllBytes(largeFile, new byte[200]);
+
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"vc_sort_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var recFfmpeg = new OrderRecordingFFmpegService();
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                recFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath));
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), new AppSettingsService(settingsPath), autoInitialize: false);
+            await vm.InitializeAsync();
+            await vm.AddVideoFilesAsync(new[] { smallFile, largeFile, midFile });
+            Assert.Equal(3, vm.Tasks.Count);
+
+            // 1. Sort by FileName ascending -> a_large, b_small, c_mid
+            await vm.SortByColumnAsync("FileName");
+            Assert.True(vm.SortAscending);
+            Assert.Equal(new[] { "a_large.mp4", "b_small.mp4", "c_mid.mp4" }, vm.Tasks.Select(t => t.FileName).ToArray());
+
+            // 2. Sort by Size ascending -> b_small (10), c_mid (50), a_large (200)
+            await vm.SortByColumnAsync("Size");
+            Assert.True(vm.SortAscending);
+            Assert.Equal(new[] { "b_small.mp4", "c_mid.mp4", "a_large.mp4" }, vm.Tasks.Select(t => t.FileName).ToArray());
+
+            // 3. Click Size again -> descending -> a_large (200), c_mid (50), b_small (10)
+            await vm.SortByColumnAsync("Size");
+            Assert.False(vm.SortAscending);
+            Assert.Equal(new[] { "a_large.mp4", "c_mid.mp4", "b_small.mp4" }, vm.Tasks.Select(t => t.FileName).ToArray());
+
+            // 4. Backend snapshot and StartAll transcoding must follow exact sorted order
+            var snapshot = await backend.GetQueueSnapshotAsync();
+            Assert.Equal(new[] { "a_large.mp4", "c_mid.mp4", "b_small.mp4" }, snapshot.Tasks.Select(t => t.FileName).ToArray());
+
+            await vm.StartAllAsync();
+            Assert.Equal(new[] { "a_large.mp4", "c_mid.mp4", "b_small.mp4" }, recFfmpeg.TranscodedInputs.ToArray());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
 }

@@ -79,6 +79,16 @@ public partial class TaskItemViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(HasOutputSize));
         OnPropertyChanged(nameof(OutputSizeDisplay));
+        OnPropertyChanged(nameof(OutputSizeTableText));
+    }
+
+    partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
+
+    partial void OnFileInfoChanged(VideoFileInfo value)
+    {
+        OnPropertyChanged(nameof(DurationFormatted));
+        OnPropertyChanged(nameof(OutputSizeDisplay));
+        OnPropertyChanged(nameof(OutputSizeTableText));
     }
 
     public bool CanPause => Status == ConversionTaskStatus.Processing;
@@ -87,6 +97,18 @@ public partial class TaskItemViewModel : ObservableObject
     public bool CanOpenFolder => _capabilities.SupportsLocalFolderOpen && Status == ConversionTaskStatus.Completed && File.Exists(OutputPath);
     public bool CanDownloadOutput => _capabilities.SupportsDownloadOutput && Status == ConversionTaskStatus.Completed && CanDownload;
     public bool HasOutputSize => Status == ConversionTaskStatus.Completed && OutputSizeBytes > 0;
+    public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
+    public string DurationFormatted
+    {
+        get
+        {
+            if (FileInfo.Duration <= TimeSpan.Zero) return "--:--";
+            return FileInfo.Duration.TotalHours >= 1
+                ? FileInfo.Duration.ToString(@"hh\:mm\:ss")
+                : FileInfo.Duration.ToString(@"mm\:ss");
+        }
+    }
+    public string OutputSizeTableText => HasOutputSize ? OutputSizeDisplay.Replace("输出: ", string.Empty) : "--";
     public string OutputSizeDisplay
     {
         get
@@ -165,6 +187,7 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanDownloadOutput));
         OnPropertyChanged(nameof(HasOutputSize));
         OnPropertyChanged(nameof(OutputSizeDisplay));
+        OnPropertyChanged(nameof(OutputSizeTableText));
         OnPropertyChanged(nameof(StatusBadgeText));
         OnPropertyChanged(nameof(StatusColorHex));
     }

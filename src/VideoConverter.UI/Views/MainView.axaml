@@ -427,114 +427,197 @@
                         </StackPanel>
                     </Border>
 
-                    <ScrollViewer IsVisible="{Binding HasTasks}" VerticalScrollBarVisibility="Auto" Padding="14,10">
-                        <ItemsControl ItemsSource="{Binding Tasks}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="vm:TaskItemViewModel">
-                                    <Border Background="{DynamicResource TaskCardBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1" CornerRadius="8"
-                                            Margin="0,0,0,10" Padding="12" BoxShadow="0 1 3 0 #0D000000">
-                                        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto">
-                                            <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                                                <Border Grid.Column="0" Background="{DynamicResource PillBgBrush}" CornerRadius="4" Padding="6,2" Margin="0,0,10,0">
-                                                    <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" FontWeight="Bold"
-                                                               Foreground="{Binding StatusColorHex}" />
-                                                </Border>
+                    <Grid IsVisible="{Binding HasTasks}" RowDefinitions="Auto,Auto,*" Margin="14,10">
+                        <!-- Sort Hint & Queue Count Bar -->
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="2,0,2,6">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <PathIcon Data="{StaticResource IconSliders}" Width="11" Height="11" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding SortHintText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <Border Grid.Column="1" Background="{DynamicResource PillBgBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,2">
+                                <TextBlock Text="{Binding Tasks.Count, StringFormat='共 {0} 项任务'}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+                            </Border>
+                        </Grid>
 
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding SourcePath}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
+                        <!-- Sortable Table Header -->
+                        <Border Grid.Row="1" Background="{DynamicResource ToolbarBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1,1,1,1" CornerRadius="8,8,0,0" Padding="8,4">
+                            <Grid ColumnDefinitions="88,2.2*,2.5*,86,124,1.6*,250">
+                                <Button Grid.Column="0" Command="{Binding SortByColumnCommand}" CommandParameter="Status"
+                                        Background="Transparent" BorderThickness="0" Padding="4,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按状态排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="状态" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedByStatus}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
 
-                                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="10,0">
-                                                    <TextBlock Text="{Binding FileInfo.FileSizeFormatted}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                                                    <Border IsVisible="{Binding HasOutputSize}"
-                                                            Background="{DynamicResource BannerDownloadBgBrush}" BorderBrush="{DynamicResource BannerDownloadBorderBrush}" BorderThickness="1"
-                                                            CornerRadius="3" Padding="6,2">
+                                <Button Grid.Column="1" Command="{Binding SortByColumnCommand}" CommandParameter="FileName"
+                                        Background="Transparent" BorderThickness="0" Padding="6,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按文件名排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="文件名" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedByFileName}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="2" Command="{Binding SortByColumnCommand}" CommandParameter="SourcePath"
+                                        Background="Transparent" BorderThickness="0" Padding="6,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按文件路径排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="文件路径" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedBySourcePath}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="3" Command="{Binding SortByColumnCommand}" CommandParameter="Size"
+                                        Background="Transparent" BorderThickness="0" Padding="4,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按源文件大小排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="原大小" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedBySize}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="4" Command="{Binding SortByColumnCommand}" CommandParameter="OutputSize"
+                                        Background="Transparent" BorderThickness="0" Padding="4,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按转换后大小排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="输出大小" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedByOutputSize}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="5" Command="{Binding SortByColumnCommand}" CommandParameter="Resolution"
+                                        Background="Transparent" BorderThickness="0" Padding="6,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按源分辨率排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="规格 / 引擎" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedByResolution}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="6" Command="{Binding SortByColumnCommand}" CommandParameter="Progress"
+                                        Background="Transparent" BorderThickness="0" Padding="6,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip.Tip="按转码进度排序">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="进度与操作" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <StackPanel IsVisible="{Binding IsSortedByProgress}" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource IconArrowUp}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding SortAscending}" />
+                                            <PathIcon Data="{StaticResource IconArrowDown}" Width="10" Height="10" Foreground="{DynamicResource AccentCyanBrush}" IsVisible="{Binding IsSortDescending}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </Border>
+
+                        <!-- Table Body Rows -->
+                        <Border Grid.Row="2" Background="{DynamicResource TaskCardBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1,0,1,1" CornerRadius="0,0,8,8">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding Tasks}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="vm:TaskItemViewModel">
+                                            <Border BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="8,8">
+                                                <Grid ColumnDefinitions="88,2.2*,2.5*,86,124,1.6*,250">
+                                                    <!-- Col 0: Status -->
+                                                    <Border Grid.Column="0" Background="{DynamicResource PillBgBrush}" CornerRadius="4" Padding="6,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding StatusBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{Binding StatusColorHex}" />
+                                                    </Border>
+
+                                                    <!-- Col 1: FileName + Duration -->
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0" ToolTip.Tip="{Binding FileName}">
+                                                        <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding DurationFormatted, StringFormat='时长: {0}'}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                                                    </StackPanel>
+
+                                                    <!-- Col 2: SourcePath -->
+                                                    <TextBlock Grid.Column="2" Text="{Binding SourcePath}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0" ToolTip.Tip="{Binding SourcePath}" />
+
+                                                    <!-- Col 3: Source File Size -->
+                                                    <TextBlock Grid.Column="3" Text="{Binding FileInfo.FileSizeFormatted}" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="4,0" />
+
+                                                    <!-- Col 4: Output Size -->
+                                                    <StackPanel Grid.Column="4" VerticalAlignment="Center" Margin="4,0">
+                                                        <Border IsVisible="{Binding HasOutputSize}"
+                                                                Background="{DynamicResource BannerDownloadBgBrush}" BorderBrush="{DynamicResource BannerDownloadBorderBrush}" BorderThickness="1"
+                                                                CornerRadius="3" Padding="5,2" HorizontalAlignment="Left">
+                                                            <TextBlock Text="{Binding OutputSizeTableText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentGreenDarkBrush}" />
+                                                        </Border>
+                                                        <TextBlock Text="--" IsVisible="{Binding !HasOutputSize}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                                    </StackPanel>
+
+                                                    <!-- Col 5: Resolution / Codec / Engine -->
+                                                    <StackPanel Grid.Column="5" Spacing="3" VerticalAlignment="Center" Margin="6,0">
                                                         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                            <PathIcon Data="{StaticResource IconArrowRight}" Width="9" Height="9" Foreground="{DynamicResource AccentGreenDarkBrush}" VerticalAlignment="Center" />
-                                                            <TextBlock Text="{Binding OutputSizeDisplay}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentGreenDarkBrush}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding FileInfo.ResolutionText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                                            <PathIcon Data="{StaticResource IconArrowRight}" Width="9" Height="9" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding TargetResolution}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                                         </StackPanel>
-                                                    </Border>
-                                                    <Border Background="{DynamicResource PillBgBrush}" CornerRadius="3" Padding="6,2">
-                                                        <TextBlock Text="{Binding FileInfo.ResolutionText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                    </Border>
-                                                    <PathIcon Data="{StaticResource IconArrowRight}" Width="11" Height="11" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
-                                                    <Border Background="{DynamicResource AccentCyanBgBrush}" BorderBrush="{DynamicResource AccentCyanBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="6,2">
-                                                        <TextBlock Text="{Binding TargetResolution}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" />
-                                                    </Border>
-                                                    <Border Background="{DynamicResource AccentPurpleBgBrush}" BorderBrush="{DynamicResource AccentPurpleBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="6,2">
-                                                        <TextBlock Text="{Binding CodecSummary}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentPurpleBrush}" />
-                                                    </Border>
-                                                    <Border Background="{DynamicResource PillBgBrush}" BorderThickness="1" BorderBrush="{Binding EngineColorHex}" CornerRadius="3" Padding="6,2">
                                                         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                            <PathIcon Data="{StaticResource IconBolt}" Width="10" Height="10" Foreground="{Binding EngineColorHex}" />
-                                                            <TextBlock Text="{Binding EngineBadge}" FontSize="10" FontWeight="Bold" Foreground="{Binding EngineColorHex}" VerticalAlignment="Center" />
+                                                            <Border Background="{DynamicResource AccentPurpleBgBrush}" BorderBrush="{DynamicResource AccentPurpleBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
+                                                                <TextBlock Text="{Binding CodecSummary}" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource AccentPurpleBrush}" />
+                                                            </Border>
+                                                            <Border Background="{DynamicResource PillBgBrush}" BorderThickness="1" BorderBrush="{Binding EngineColorHex}" CornerRadius="3" Padding="4,1">
+                                                                <TextBlock Text="{Binding EngineBadge}" FontSize="9" FontWeight="Bold" Foreground="{Binding EngineColorHex}" />
+                                                            </Border>
                                                         </StackPanel>
-                                                    </Border>
-                                                </StackPanel>
-                                            </Grid>
-
-                                            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                <Button Command="{Binding PauseCommand}" IsVisible="{Binding CanPause}" FontSize="10" Height="26" Padding="8,2">
-                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                        <PathIcon Data="{StaticResource IconPause}" Width="10" Height="10" />
-                                                        <TextBlock Text="暂停" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" FontSize="10" Height="26" Padding="8,2">
-                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                        <PathIcon Data="{StaticResource IconPlay}" Width="10" Height="10" />
-                                                        <TextBlock Text="恢复" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Command="{Binding CancelCommand}" IsVisible="{Binding CanCancel}" FontSize="10" Height="26" Padding="8,2">
-                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                        <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" />
-                                                        <TextBlock Text="终止" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Command="{Binding OpenFolderCommand}" IsVisible="{Binding CanOpenFolder}" FontSize="10" Height="26" Padding="8,2">
-                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                        <PathIcon Data="{StaticResource IconFolder}" Width="11" Height="11" />
-                                                        <TextBlock Text="打开" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Command="{Binding DownloadOutputCommand}" IsVisible="{Binding CanDownloadOutput}" Classes="cyber-btn-cyan" FontSize="10" Height="26" Padding="8,2">
-                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                        <PathIcon Data="{StaticResource IconDownload}" Width="11" Height="11" />
-                                                        <TextBlock Text="下载" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                </Button>
-                                                <Button Command="{Binding RemoveCommand}" Height="26" Width="26" Padding="0" ToolTip.Tip="移除任务">
-                                                    <PathIcon Data="{StaticResource IconTrash}" Width="12" Height="12" />
-                                                </Button>
-                                            </StackPanel>
-
-                                            <Grid Grid.Row="1" Grid.ColumnSpan="2" RowDefinitions="Auto,Auto" Margin="0,10,0,0">
-                                                <ProgressBar Grid.Row="0" Value="{Binding Progress}" Maximum="100" Height="6"
-                                                             Foreground="{DynamicResource AccentCyanBrush}" Background="{DynamicResource ProgressTrackBrush}" CornerRadius="3" />
-
-                                                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,6,0,0">
-                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16">
-                                                        <TextBlock Text="{Binding Progress, StringFormat='进度: {0:F1}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" />
-                                                        <TextBlock Text="{Binding Fps, StringFormat='帧率: {0:F1} FPS'}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                        <TextBlock Text="{Binding Speed, StringFormat='速度: {0}'}" FontSize="11" Foreground="{DynamicResource AccentGreenDarkBrush}" FontWeight="SemiBold" />
                                                     </StackPanel>
 
-                                                    <TextBlock Grid.Column="1" Text="{Binding ErrorMessage}" Foreground="{DynamicResource AccentRedBrush}" FontSize="11"
-                                                               HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                    <!-- Col 6: Progress + Actions -->
+                                                    <Grid Grid.Column="6" ColumnDefinitions="*,Auto" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                        <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                            <ProgressBar Value="{Binding Progress}" Maximum="100" Height="5"
+                                                                         Foreground="{DynamicResource AccentCyanBrush}" Background="{DynamicResource ProgressTrackBrush}" CornerRadius="2" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                <TextBlock Text="{Binding Progress, StringFormat='{}{0:F0}%'}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" />
+                                                                <TextBlock Text="{Binding Speed}" FontSize="10" Foreground="{DynamicResource AccentGreenDarkBrush}" />
+                                                                <TextBlock Text="{Binding Eta}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" FontSize="9" Foreground="{DynamicResource AccentRedBrush}"
+                                                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ErrorMessage}" />
+                                                        </StackPanel>
 
-                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12">
-                                                        <TextBlock Text="{Binding Eta, StringFormat='剩余预估: {0}'}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                                    </StackPanel>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                            <Button Command="{Binding PauseCommand}" IsVisible="{Binding CanPause}" Height="24" Width="24" Padding="0" ToolTip.Tip="暂停">
+                                                                <PathIcon Data="{StaticResource IconPause}" Width="10" Height="10" />
+                                                            </Button>
+                                                            <Button Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" Height="24" Width="24" Padding="0" ToolTip.Tip="恢复">
+                                                                <PathIcon Data="{StaticResource IconPlay}" Width="10" Height="10" />
+                                                            </Button>
+                                                            <Button Command="{Binding CancelCommand}" IsVisible="{Binding CanCancel}" Height="24" Width="24" Padding="0" ToolTip.Tip="终止">
+                                                                <PathIcon Data="{StaticResource IconClose}" Width="10" Height="10" />
+                                                            </Button>
+                                                            <Button Command="{Binding OpenFolderCommand}" IsVisible="{Binding CanOpenFolder}" Height="24" Width="24" Padding="0" ToolTip.Tip="打开目录">
+                                                                <PathIcon Data="{StaticResource IconFolder}" Width="11" Height="11" />
+                                                            </Button>
+                                                            <Button Command="{Binding DownloadOutputCommand}" IsVisible="{Binding CanDownloadOutput}" Classes="cyber-btn-cyan" Height="24" Width="24" Padding="0" ToolTip.Tip="下载输出文件">
+                                                                <PathIcon Data="{StaticResource IconDownload}" Width="11" Height="11" />
+                                                            </Button>
+                                                            <Button Command="{Binding RemoveCommand}" Height="24" Width="24" Padding="0" ToolTip.Tip="移除任务">
+                                                                <PathIcon Data="{StaticResource IconTrash}" Width="11" Height="11" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
                                                 </Grid>
-                                            </Grid>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
                 </Grid>
 
                 <!-- ================= 7. BOTTOM STATUS & FFmpeg DOCK ================= -->

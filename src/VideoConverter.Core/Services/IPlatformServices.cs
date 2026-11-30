@@ -58,6 +58,7 @@ public interface ITranscodeBackend
     Task RemoveTaskAsync(string taskId, CancellationToken ct = default);
     Task ClearCompletedAsync(CancellationToken ct = default);
     Task ClearAllAsync(CancellationToken ct = default);
+    Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default);
     Task RefreshPendingTasksAsync(ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default);
     string? GetOutputDownloadUrl(string taskId);
 
