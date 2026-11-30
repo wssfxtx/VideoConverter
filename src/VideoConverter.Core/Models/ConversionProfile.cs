@@ -3,17 +3,20 @@ namespace VideoConverter.Models;
 public class HardwareOption
 {
     public HardwareVendor Vendor { get; set; }
+    public string? DeviceId { get; set; }
     public string DisplayName { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public bool IsDetected { get; set; }
+    public bool IsEncodeSupported { get; set; }
     public bool IsDefault { get; set; }
 
-    public string BadgeText => Vendor switch
+    public string BadgeText => (Vendor, IsDetected, IsEncodeSupported) switch
     {
-        HardwareVendor.Nvidia => "NVENC",
-        HardwareVendor.AMD => "AMF",
-        HardwareVendor.Intel => "QSV",
-        HardwareVendor.CPU => "CPU/SW",
+        (HardwareVendor.Nvidia, true, false) => "无NVENC",
+        (HardwareVendor.Nvidia, _, _) => "NVENC",
+        (HardwareVendor.AMD, _, _) => OperatingSystem.IsLinux() ? "VAAPI" : "AMF",
+        (HardwareVendor.Intel, _, _) => OperatingSystem.IsLinux() ? "VAAPI" : "QSV",
+        (HardwareVendor.CPU, _, _) => "CPU/SW",
         _ => "AUTO"
     };
 
@@ -27,6 +30,7 @@ public class ConversionProfile
     public ResolutionPreset Resolution { get; set; } = ResolutionPreset.Original;
     public int CustomLongEdge { get; set; } = 1920;
     public HardwareVendor Acceleration { get; set; } = HardwareVendor.Auto;
+    public string? HardwareDeviceId { get; set; }
     public int Quality { get; set; } = 27; // CRF/CQ value (~2 Mbps default for HEVC 1080p)
     public string Preset { get; set; } = "medium";
     public bool CopyAudio { get; set; } = true;

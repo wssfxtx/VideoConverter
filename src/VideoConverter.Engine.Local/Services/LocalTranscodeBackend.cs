@@ -114,9 +114,17 @@ public class LocalTranscodeBackend : ITranscodeBackend
         return new[] { Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), AppContext.BaseDirectory };
     }
 
+    private HardwareDetectionResult DetectHardwareWithCurrentFFmpeg()
+    {
+        string? ffmpeg = _ffmpegService.FindFFmpeg();
+        return _hardwareService is HardwareDetectionService concrete
+            ? concrete.DetectHardware(ffmpeg)
+            : _hardwareService.DetectHardware();
+    }
+
     public Task<EngineStatusDto> GetEngineStatusAsync(CancellationToken ct = default)
     {
-        var hw = _hardwareService.DetectHardware();
+        var hw = DetectHardwareWithCurrentFFmpeg();
         _engineStatus.OperatingSystem = RuntimeInformation.OSDescription;
         _engineStatus.Architecture = RuntimeInformation.OSArchitecture.ToString();
         _engineStatus.PlatformRid = FFmpegService.GetCurrentPlatformRid();
@@ -128,14 +136,6 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
     public async Task<EngineStatusDto> AutoDetectFFmpegAsync(CancellationToken ct = default)
     {
-        var hw = _hardwareService.DetectHardware();
-        _engineStatus.OperatingSystem = RuntimeInformation.OSDescription;
-        _engineStatus.Architecture = RuntimeInformation.OSArchitecture.ToString();
-        _engineStatus.PlatformRid = FFmpegService.GetCurrentPlatformRid();
-        _engineStatus.HardwareOptions = hw.Options;
-        _engineStatus.RecommendedVendor = hw.RecommendedVendor;
-        _engineStatus.HardwareStatusSummary = hw.StatusSummary;
-
         string? found = _ffmpegService.FindFFmpeg();
         if (found != null && File.Exists(found))
         {
@@ -144,17 +144,29 @@ public class LocalTranscodeBackend : ITranscodeBackend
             _engineStatus.IsFFmpegAvailable = true;
             string? version = await _ffmpegService.GetFFmpegVersionAsync(found, ct);
             _engineStatus.FfmpegVersion = !string.IsNullOrWhiteSpace(version) ? $"v{version}" : "已就绪";
-            NotifyEngineStatus();
-
-            _ = CheckForUpdateBackgroundAsync();
         }
         else
         {
             _engineStatus.IsFFmpegAvailable = false;
             _engineStatus.FfmpegLocation = "未检测到 FFmpeg (正在按系统自动下载...)";
             _engineStatus.FfmpegVersion = string.Empty;
-            NotifyEngineStatus();
+        }
 
+        var hw = DetectHardwareWithCurrentFFmpeg();
+        _engineStatus.OperatingSystem = RuntimeInformation.OSDescription;
+        _engineStatus.Architecture = RuntimeInformation.OSArchitecture.ToString();
+        _engineStatus.PlatformRid = FFmpegService.GetCurrentPlatformRid();
+        _engineStatus.HardwareOptions = hw.Options;
+        _engineStatus.RecommendedVendor = hw.RecommendedVendor;
+        _engineStatus.HardwareStatusSummary = hw.StatusSummary;
+        NotifyEngineStatus();
+
+        if (_engineStatus.IsFFmpegAvailable)
+        {
+            _ = CheckForUpdateBackgroundAsync();
+        }
+        else
+        {
             _ = AutoDownloadMissingFFmpegAsync();
         }
 
@@ -794,15 +806,36 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
                 task.CodecSummary = $"{profile.Codec} / {profile.Container}";
 
+                var hwSnapshot = DetectHardwareWithCurrentFFmpeg();
                 HardwareVendor activeVendor = profile.Acceleration;
+                string? activeDeviceId = profile.HardwareDeviceId;
                 if (activeVendor == HardwareVendor.Auto)
                 {
-                    activeVendor = _hardwareService.DetectHardware().RecommendedVendor;
+                    activeVendor = hwSnapshot.RecommendedVendor;
+                    activeDeviceId = hwSnapshot.RecommendedDeviceId;
                 }
+
+                var effectiveProfile = new ConversionProfile
+                {
+                    Codec = profile.Codec,
+                    Container = profile.Container,
+                    Resolution = profile.Resolution,
+                    CustomLongEdge = profile.CustomLongEdge,
+                    Acceleration = activeVendor,
+                    HardwareDeviceId = activeDeviceId,
+                    Quality = profile.Quality,
+                    Preset = profile.Preset,
+                    CopyAudio = profile.CopyAudio,
+                    OutputDirectory = profile.OutputDirectory,
+                    OverwriteExisting = profile.OverwriteExisting
+                };
 
                 if (activeVendor != HardwareVendor.CPU)
                 {
-                    task.EngineBadge = $"{activeVendor} 硬解+硬编";
+                    string devBadge = string.IsNullOrWhiteSpace(activeDeviceId)
+                        ? activeVendor.ToString()
+                        : $"{activeVendor} ({Path.GetFileName(activeDeviceId)})";
+                    task.EngineBadge = $"{devBadge} 硬解+硬编";
                     task.EngineColorHex = "#10B981";
                 }
                 else
@@ -877,7 +910,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         await _ffmpegService.TranscodeAsync(
                             effectiveInput,
                             effectiveOutput,
-                            profile,
+                            effectiveProfile,
                             task.FileInfo,
                             activeVendor,
                             progress,
@@ -916,7 +949,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         await _ffmpegService.TranscodeAsync(
                             effectiveInput,
                             effectiveOutput,
-                            profile,
+                            effectiveProfile,
                             task.FileInfo,
                             HardwareVendor.CPU,
                             progress,

@@ -11,6 +11,7 @@ public interface IHardwareDetectionService
 public class HardwareDetectionResult
 {
     public HardwareVendor RecommendedVendor { get; set; } = HardwareVendor.CPU;
+    public string? RecommendedDeviceId { get; set; }
     public string DetectedGpuName { get; set; } = "未检测到支持的独立显卡";
     public List<HardwareOption> Options { get; set; } = new();
     public string StatusSummary { get; set; } = string.Empty;

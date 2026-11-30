@@ -801,4 +801,88 @@ public class ServiceTests
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
         }
     }
+
+    private sealed class DualGpuHardwareService : IHardwareDetectionService
+    {
+        public HardwareDetectionResult DetectHardware() => new()
+        {
+            RecommendedVendor = HardwareVendor.Intel,
+            RecommendedDeviceId = "/dev/dri/renderD128",
+            DetectedGpuName = "Intel UHD Graphics P630",
+            StatusSummary = "已启用 Intel VAAPI 硬件加速",
+            Options = new List<HardwareOption>
+            {
+                new() { Vendor = HardwareVendor.Auto, DeviceId = "/dev/dri/renderD128", DisplayName = "自动检测", IsDefault = true, IsDetected = true, IsEncodeSupported = true },
+                new() { Vendor = HardwareVendor.Intel, DeviceId = "/dev/dri/renderD128", DisplayName = "Intel UHD Graphics P630 (/dev/dri/renderD128)", IsDetected = true, IsEncodeSupported = true },
+                new() { Vendor = HardwareVendor.Intel, DeviceId = "/dev/dri/renderD129", DisplayName = "Intel Arc A380 (/dev/dri/renderD129)", IsDetected = true, IsEncodeSupported = true },
+                new() { Vendor = HardwareVendor.Nvidia, DeviceId = "0", DisplayName = "NVIDIA P104-100 (GPU #0) · 不支持NVENC", IsDetected = true, IsEncodeSupported = false },
+                new() { Vendor = HardwareVendor.CPU, DisplayName = "CPU 软编", IsDetected = true, IsEncodeSupported = true }
+            }
+        };
+    }
+
+    private sealed class CaptureDeviceFFmpegService : IFFmpegService
+    {
+        public ConversionProfile? CapturedProfile { get; private set; }
+        public HardwareVendor CapturedVendor { get; private set; }
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default) => Task.FromResult(new VideoFileInfo
+        {
+            FilePath = filePath,
+            FileName = Path.GetFileName(filePath),
+            FileSizeBytes = 1024,
+            Duration = TimeSpan.FromSeconds(5),
+            Width = 1920,
+            Height = 1080
+        });
+        public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
+        {
+            CapturedProfile = profile;
+            CapturedVendor = activeVendor;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task MultiGpuSelection_PassesSelectedDeviceIdToFFmpeg()
+    {
+        string tempVideo = Path.Combine(Path.GetTempPath(), $"gpu_sel_{Guid.NewGuid():N}.mp4");
+        File.WriteAllText(tempVideo, "dummy");
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"gpu_settings_{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var captureFfmpeg = new CaptureDeviceFFmpegService();
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                captureFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath));
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), new AppSettingsService(settingsPath), autoInitialize: false);
+            await vm.InitializeAsync();
+
+            Assert.Equal(5, vm.HardwareOptions.Count);
+            Assert.Equal("无NVENC", vm.HardwareOptions.First(o => o.Vendor == HardwareVendor.Nvidia).BadgeText);
+
+            // Pick the second Intel GPU (/dev/dri/renderD129)
+            vm.SelectedHardware = vm.HardwareOptions.First(o => o.DeviceId == "/dev/dri/renderD129");
+            await vm.AddVideoFilesAsync(new[] { tempVideo });
+            await vm.StartAllAsync();
+
+            Assert.NotNull(captureFfmpeg.CapturedProfile);
+            Assert.Equal(HardwareVendor.Intel, captureFfmpeg.CapturedVendor);
+            Assert.Equal("/dev/dri/renderD129", captureFfmpeg.CapturedProfile!.HardwareDeviceId);
+        }
+        finally
+        {
+            try { if (File.Exists(tempVideo)) File.Delete(tempVideo); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
 }

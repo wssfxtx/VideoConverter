@@ -50,12 +50,13 @@ RUN sed -i 's/Components: main universe/Components: main restricted universe mul
 
 COPY --from=build /app/server ./
 
-RUN mkdir -p /media /data /data/_uploads /app/ffmpeg /app/config
+RUN mkdir -p /media /data /data/_uploads /app/ffmpeg /app/config /app/nvidia-libs
 
 ENV ASPNETCORE_URLS=http://+:8080
 ENV VIDEOCONVERTER_MEDIA_ROOTS=/media
 ENV VIDEOCONVERTER_UPLOAD_DIR=/data/_uploads
 ENV VIDEOCONVERTER_CONFIG_DIR=/app/config
+ENV LD_LIBRARY_PATH=/app/nvidia-libs:/usr/lib/x86_64-linux-gnu
 
 EXPOSE 8080
 

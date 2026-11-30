@@ -399,10 +399,24 @@ public partial class MainViewModel : ViewModelBase
             PlatformBadgeText = $"CORE .NET 10 · {status.PlatformRid.ToUpperInvariant()}";
         }
 
-        if (status.HardwareOptions.Count > 0 && HardwareOptions.Count == 0)
+        if (status.HardwareOptions.Count > 0)
         {
-            HardwareOptions = new ObservableCollection<HardwareOption>(status.HardwareOptions);
-            SelectedHardware = HardwareOptions.FirstOrDefault(x => x.IsDefault) ?? HardwareOptions.FirstOrDefault();
+            var prevVendor = SelectedHardware?.Vendor;
+            var prevDeviceId = SelectedHardware?.DeviceId;
+            bool shouldUpdateList = HardwareOptions.Count == 0
+                || HardwareOptions.Count != status.HardwareOptions.Count
+                || !HardwareOptions.Select(h => (h.Vendor, h.DeviceId, h.DisplayName))
+                    .SequenceEqual(status.HardwareOptions.Select(h => (h.Vendor, h.DeviceId, h.DisplayName)));
+
+            if (shouldUpdateList)
+            {
+                HardwareOptions = new ObservableCollection<HardwareOption>(status.HardwareOptions);
+                HardwareOption? matched = prevVendor != null
+                    ? HardwareOptions.FirstOrDefault(x => x.Vendor == prevVendor && string.Equals(x.DeviceId, prevDeviceId, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                SelectedHardware = matched ?? HardwareOptions.FirstOrDefault(x => x.IsDefault) ?? HardwareOptions.FirstOrDefault();
+            }
+
             if (!string.IsNullOrWhiteSpace(status.HardwareStatusSummary))
             {
                 GpuStatusText = status.HardwareStatusSummary;
@@ -576,6 +590,7 @@ public partial class MainViewModel : ViewModelBase
         Resolution = SelectedResolution,
         CustomLongEdge = CustomLongEdge,
         Acceleration = SelectedHardware?.Vendor ?? HardwareVendor.Auto,
+        HardwareDeviceId = SelectedHardware?.DeviceId,
         Quality = QualityValue,
         CopyAudio = CopyAudio,
         OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory
@@ -714,10 +729,19 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSelectedHardwareChanged(HardwareOption? value)
     {
         if (value == null) return;
-        IsGpuActive = value.Vendor != HardwareVendor.CPU;
-        GpuStatusText = value.Vendor == HardwareVendor.Auto
-            ? "智能自适应加速引擎"
-            : $"已手动选定: {value.DisplayName}";
+        IsGpuActive = value.Vendor != HardwareVendor.CPU && (value.Vendor == HardwareVendor.Auto || value.IsEncodeSupported);
+        if (value.Vendor == HardwareVendor.Auto)
+        {
+            GpuStatusText = string.IsNullOrWhiteSpace(value.Description) ? "智能自适应加速引擎" : value.Description;
+        }
+        else if (!value.IsEncodeSupported && value.IsDetected)
+        {
+            GpuStatusText = $"警告: {value.DisplayName}";
+        }
+        else
+        {
+            GpuStatusText = $"已选定: {value.DisplayName}";
+        }
     }
 
     [RelayCommand]

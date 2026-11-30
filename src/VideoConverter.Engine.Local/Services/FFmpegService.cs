@@ -301,7 +301,7 @@ public class FFmpegService : IFFmpegService
             Directory.CreateDirectory(outDir);
         }
 
-        string videoCodecArgs = BuildVideoCodecArguments(profile.Codec, activeVendor, profile.Quality);
+        string videoCodecArgs = BuildVideoCodecArguments(profile.Codec, activeVendor, profile.Quality, profile.HardwareDeviceId);
 
         string scaleFilter = string.Empty;
         if (profile.Resolution != ResolutionPreset.Original)
@@ -350,11 +350,15 @@ public class FFmpegService : IFFmpegService
         string containerArgs = profile.Container == ContainerFormat.MP4 ? "-movflags +faststart" : "";
         string tagArgs = (profile.Codec == VideoCodecType.HEVC && profile.Container == ContainerFormat.MP4) ? "-tag:v hvc1" : "";
 
+        string vaapiDevice = !string.IsNullOrWhiteSpace(profile.HardwareDeviceId) && profile.HardwareDeviceId.StartsWith("/dev/dri/", StringComparison.Ordinal)
+            ? profile.HardwareDeviceId
+            : "/dev/dri/renderD128";
+
         string hwaccelArgs = (activeVendor, OperatingSystem.IsWindows(), OperatingSystem.IsLinux()) switch
         {
             (HardwareVendor.AMD, true, _) => "-hwaccel d3d11va",
-            (HardwareVendor.AMD, _, true) => "-vaapi_device /dev/dri/renderD128",
-            (HardwareVendor.Intel, _, true) => "-vaapi_device /dev/dri/renderD128",
+            (HardwareVendor.AMD, _, true) => $"-vaapi_device {vaapiDevice}",
+            (HardwareVendor.Intel, _, true) => $"-vaapi_device {vaapiDevice}",
             _ => ""
         };
 
@@ -557,7 +561,7 @@ public class FFmpegService : IFFmpegService
             : baseMsg;
     }
 
-    private static string BuildVideoCodecArguments(VideoCodecType codec, HardwareVendor vendor, int quality)
+    private static string BuildVideoCodecArguments(VideoCodecType codec, HardwareVendor vendor, int quality, string? deviceId = null)
     {
         if (OperatingSystem.IsLinux() && (vendor == HardwareVendor.AMD || vendor == HardwareVendor.Intel))
         {
@@ -566,10 +570,12 @@ public class FFmpegService : IFFmpegService
                 : $"-c:v h264_vaapi -qp {quality} -g 120";
         }
 
+        string nvGpuArg = int.TryParse(deviceId, out int gpuIdx) ? $" -gpu {gpuIdx}" : string.Empty;
+
         return (codec, vendor) switch
         {
-            (VideoCodecType.H264, HardwareVendor.Nvidia) => $"-c:v h264_nvenc -preset p4 -cq {quality} -g 120",
-            (VideoCodecType.HEVC, HardwareVendor.Nvidia) => $"-c:v hevc_nvenc -preset p4 -cq {quality} -g 120",
+            (VideoCodecType.H264, HardwareVendor.Nvidia) => $"-c:v h264_nvenc{nvGpuArg} -preset p4 -cq {quality} -g 120",
+            (VideoCodecType.HEVC, HardwareVendor.Nvidia) => $"-c:v hevc_nvenc{nvGpuArg} -preset p4 -cq {quality} -g 120",
 
             (VideoCodecType.H264, HardwareVendor.Intel) => $"-c:v h264_qsv -global_quality {quality} -preset fast -g 120",
             (VideoCodecType.HEVC, HardwareVendor.Intel) => $"-c:v hevc_qsv -global_quality {quality} -preset fast -g 120",
