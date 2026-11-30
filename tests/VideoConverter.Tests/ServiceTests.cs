@@ -970,4 +970,40 @@ public class ServiceTests
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
         }
     }
+
+    [Fact]
+    public async Task ServerBrowser_SelectAllToggle_SyncsIndividualSelectionsAndSummary()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"vc_sel_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "sub_folder"));
+        File.WriteAllText(Path.Combine(root, "video1.mp4"), "1");
+        File.WriteAllText(Path.Combine(root, "video2.mp4"), "2");
+
+        try
+        {
+            var (vm, _) = CreateTestViewModel(mediaRoots: new[] { root });
+            await vm.NavigateServerDirectoryAsync(root);
+            Assert.Equal(3, vm.ServerEntries.Count);
+            Assert.False(vm.IsAllServerEntriesSelected);
+
+            vm.IsAllServerEntriesSelected = true;
+            Assert.All(vm.ServerEntries, e => Assert.True(e.IsSelected));
+            Assert.Contains("3 / 3", vm.ServerSelectionSummary);
+
+            // Uncheck one entry -> Select All becomes false automatically
+            vm.ServerEntries[0].IsSelected = false;
+            Assert.False(vm.IsAllServerEntriesSelected);
+            Assert.Contains("2 / 3", vm.ServerSelectionSummary);
+
+            // Toggling Select All from partial state -> selects all, then toggling false -> clears all
+            vm.IsAllServerEntriesSelected = true;
+            Assert.All(vm.ServerEntries, e => Assert.True(e.IsSelected));
+            vm.IsAllServerEntriesSelected = false;
+            Assert.All(vm.ServerEntries, e => Assert.False(e.IsSelected));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
 }

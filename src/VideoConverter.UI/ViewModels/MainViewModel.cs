@@ -267,6 +267,13 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private ObservableCollection<ServerBrowserEntryViewModel> _serverEntries = new();
 
+    [ObservableProperty]
+    private bool _isAllServerEntriesSelected;
+
+    public string ServerSelectionSummary => ServerEntries.Count == 0
+        ? "全选当前目录"
+        : $"全选当前目录 (已选 {ServerEntries.Count(e => e.IsSelected)} / {ServerEntries.Count})";
+
     // ================= MULTI-SERVER SAMBA STATE =================
     [ObservableProperty]
     private bool _isSambaBrowserOpen = false;
@@ -297,6 +304,24 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private ObservableCollection<SambaBrowserEntryViewModel> _sambaEntries = new();
+
+    [ObservableProperty]
+    private bool _isAllSambaEntriesSelected;
+
+    public bool HasSelectableSambaEntries => SambaEntries.Any(e => e.CanSelect);
+
+    public string SambaSelectionSummary
+    {
+        get
+        {
+            int total = SambaEntries.Count(e => e.CanSelect);
+            if (total == 0) return "全选当前目录";
+            int selected = SambaEntries.Count(e => e.CanSelect && e.IsSelected);
+            return $"全选当前目录 (已选 {selected} / {total})";
+        }
+    }
+
+    private bool _isSyncingSelectAll;
 
     [ObservableProperty]
     private string _sambaStatusMessage = "选择左侧已保存的 Samba 服务器，或点击“新增服务器”进行挂载";
@@ -927,10 +952,41 @@ public partial class MainViewModel : ViewModelBase
             ServerRootPaths = new ObservableCollection<string>(listing.RootPaths);
             ServerEntries = new ObservableCollection<ServerBrowserEntryViewModel>(
                 listing.Entries.Select(e => new ServerBrowserEntryViewModel(e)));
+            AttachSelectionListeners(
+                ServerEntries,
+                static e => true,
+                static e => e.IsSelected,
+                SyncServerSelectAllState);
+            SyncServerSelectAllState();
         }
         finally
         {
             IsServerLoading = false;
+        }
+    }
+
+    partial void OnIsAllServerEntriesSelectedChanged(bool value)
+    {
+        if (_isSyncingSelectAll) return;
+        ApplySelectAllState(
+            ServerEntries,
+            static e => true,
+            (e, v) => e.IsSelected = v,
+            value,
+            SyncServerSelectAllState);
+    }
+
+    private void SyncServerSelectAllState()
+    {
+        _isSyncingSelectAll = true;
+        try
+        {
+            IsAllServerEntriesSelected = ServerEntries.Count > 0 && ServerEntries.All(e => e.IsSelected);
+            OnPropertyChanged(nameof(ServerSelectionSummary));
+        }
+        finally
+        {
+            _isSyncingSelectAll = false;
         }
     }
 
@@ -1185,21 +1241,100 @@ public partial class MainViewModel : ViewModelBase
             SambaParentPath = listing.ParentPath;
             SambaEntries = new ObservableCollection<SambaBrowserEntryViewModel>(
                 listing.Entries.Select(e => new SambaBrowserEntryViewModel(e)));
+            AttachSelectionListeners(
+                SambaEntries,
+                static e => e.CanSelect,
+                static e => e.IsSelected,
+                SyncSambaSelectAllState);
+            SyncSambaSelectAllState();
 
             OnPropertyChanged(nameof(CanGoSambaParent));
             OnPropertyChanged(nameof(CanImportCurrentSambaFolder));
             OnPropertyChanged(nameof(SambaBreadcrumbText));
+            OnPropertyChanged(nameof(HasSelectableSambaEntries));
             SambaStatusMessage = $"已加载 {SambaEntries.Count} 个条目";
         }
         catch (Exception ex)
         {
             SambaEntries.Clear();
+            SyncSambaSelectAllState();
+            OnPropertyChanged(nameof(HasSelectableSambaEntries));
             SambaStatusMessage = $"读取失败: {ex.Message}";
         }
         finally
         {
             IsSambaLoading = false;
         }
+    }
+
+    partial void OnIsAllSambaEntriesSelectedChanged(bool value)
+    {
+        if (_isSyncingSelectAll) return;
+        ApplySelectAllState(
+            SambaEntries,
+            static e => e.CanSelect,
+            (e, v) => e.IsSelected = v,
+            value,
+            SyncSambaSelectAllState);
+    }
+
+    private void SyncSambaSelectAllState()
+    {
+        _isSyncingSelectAll = true;
+        try
+        {
+            var selectable = SambaEntries.Where(e => e.CanSelect).ToList();
+            IsAllSambaEntriesSelected = selectable.Count > 0 && selectable.All(e => e.IsSelected);
+            OnPropertyChanged(nameof(SambaSelectionSummary));
+        }
+        finally
+        {
+            _isSyncingSelectAll = false;
+        }
+    }
+
+    private void AttachSelectionListeners<T>(
+        IEnumerable<T> items,
+        Func<T, bool> canSelect,
+        Func<T, bool> isSelected,
+        Action syncAction) where T : System.ComponentModel.INotifyPropertyChanged
+    {
+        foreach (var item in items)
+        {
+            if (!canSelect(item)) continue;
+            item.PropertyChanged += (_, args) =>
+            {
+                if (!_isSyncingSelectAll && string.Equals(args.PropertyName, "IsSelected", StringComparison.Ordinal))
+                {
+                    syncAction();
+                }
+            };
+        }
+    }
+
+    private void ApplySelectAllState<T>(
+        IEnumerable<T> items,
+        Func<T, bool> canSelect,
+        Action<T, bool> setSelected,
+        bool value,
+        Action syncAction)
+    {
+        _isSyncingSelectAll = true;
+        try
+        {
+            foreach (var item in items)
+            {
+                if (canSelect(item))
+                {
+                    setSelected(item, value);
+                }
+            }
+        }
+        finally
+        {
+            _isSyncingSelectAll = false;
+        }
+        syncAction();
     }
 
     [RelayCommand]
