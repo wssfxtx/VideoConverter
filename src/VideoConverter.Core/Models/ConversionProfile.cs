@@ -36,4 +36,5 @@ public class ConversionProfile
     public bool CopyAudio { get; set; } = true;
     public string? OutputDirectory { get; set; }
     public bool OverwriteExisting { get; set; } = false;
+    public bool SkipIfSourceBitrateLower { get; set; } = true;
 }

@@ -136,6 +136,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _copyAudio = true;
 
     [ObservableProperty]
+    private bool _skipIfSourceBitrateLower = true;
+
+    [ObservableProperty]
     private string _outputDirectory = string.Empty;
 
     [ObservableProperty]
@@ -254,6 +257,7 @@ public partial class MainViewModel : ViewModelBase
 
     public bool HasProcessedTasks => Tasks.Any(t =>
         t.Status == ConversionTaskStatus.Completed ||
+        t.Status == ConversionTaskStatus.Skipped ||
         t.Status == ConversionTaskStatus.Cancelled ||
         t.Status == ConversionTaskStatus.Failed);
 
@@ -917,7 +921,8 @@ public partial class MainViewModel : ViewModelBase
         HardwareDeviceId = SelectedHardware?.DeviceId,
         Quality = QualityValue,
         CopyAudio = CopyAudio,
-        OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory
+        OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory,
+        SkipIfSourceBitrateLower = SkipIfSourceBitrateLower
     };
 
     partial void OnSaveToSourceDirectoryChanged(bool value)
@@ -984,6 +989,7 @@ public partial class MainViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(IsCustomResolutionSelected));
         UpdateEstimatedBitrate();
+        _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
     }
 
     partial void OnCustomLongEdgeChanged(int value)
@@ -991,6 +997,7 @@ public partial class MainViewModel : ViewModelBase
         if (SelectedResolution == ResolutionPreset.Custom)
         {
             UpdateEstimatedBitrate();
+            _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
         }
     }
 
@@ -1006,28 +1013,7 @@ public partial class MainViewModel : ViewModelBase
     public void UpdateEstimatedBitrate()
     {
         int crf = QualityValue;
-        double baseKbps = 4800.0;
-        double exponent = (23 - crf) / 6.0;
-        double kbps = baseKbps * Math.Pow(2.0, exponent);
-
-        if (SelectedCodec == VideoCodecType.HEVC)
-        {
-            kbps *= 0.65;
-        }
-
-        double resFactor = SelectedResolution switch
-        {
-            ResolutionPreset.P2160_4K => 3.5,
-            ResolutionPreset.P1440_2K => 1.85,
-            ResolutionPreset.P1080_FHD => 1.0,
-            ResolutionPreset.P720_HD => 0.55,
-            ResolutionPreset.Custom => Math.Clamp((CustomLongEdge * CustomLongEdge) / (1920.0 * 1080.0), 0.25, 4.0),
-            _ => 1.0
-        };
-        kbps *= resFactor;
-
-        double minKbps = kbps * 0.85;
-        double maxKbps = kbps * 1.25;
+        var (minKbps, maxKbps) = BitrateEstimator.EstimateRangeKbps(BuildCurrentProfile());
 
         EstimatedBitrate = maxKbps >= 1000
             ? $"{minKbps / 1000.0:F1} ~ {maxKbps / 1000.0:F1} Mbps"

@@ -406,6 +406,7 @@ public class ServiceTests
         vm.SelectedCodec = VideoCodecType.H264;
         vm.SelectedContainer = ContainerFormat.MP4;
         vm.SelectedResolution = ResolutionPreset.P720_HD;
+        vm.SkipIfSourceBitrateLower = false; // sample_test.mp4 is a tiny ~196 kbps synthetic clip
 
         await vm.AddVideoFilesAsync(new[] { sampleInput });
         Assert.Single(vm.Tasks);
@@ -656,7 +657,8 @@ public class ServiceTests
                     Codec = VideoCodecType.H264,
                     Container = ContainerFormat.MP4,
                     Acceleration = HardwareVendor.CPU,
-                    Quality = 28
+                    Quality = 28,
+                    SkipIfSourceBitrateLower = false
                 },
                 SaveToSourceDirectory = true
             });
@@ -673,7 +675,8 @@ public class ServiceTests
                     Codec = VideoCodecType.H264,
                     Container = ContainerFormat.MP4,
                     Acceleration = HardwareVendor.CPU,
-                    Quality = 28
+                    Quality = 28,
+                    SkipIfSourceBitrateLower = false
                 },
                 SaveToSourceDirectory = true,
                 DeleteSourceAfterConversion = true
@@ -838,7 +841,8 @@ public class ServiceTests
             FileSizeBytes = 1024,
             Duration = TimeSpan.FromSeconds(5),
             Width = 1920,
-            Height = 1080
+            Height = 1080,
+            BitrateKbps = 5000
         });
         public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
         {
@@ -905,7 +909,8 @@ public class ServiceTests
                 FileSizeBytes = size,
                 Duration = TimeSpan.FromSeconds(5),
                 Width = 1920,
-                Height = 1080
+                Height = 1080,
+                BitrateKbps = 5000
             });
         }
         public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
@@ -1022,7 +1027,8 @@ public class ServiceTests
             FileSizeBytes = File.Exists(filePath) ? new FileInfo(filePath).Length : 0,
             Duration = TimeSpan.FromSeconds(5),
             Width = 1920,
-            Height = 1080
+            Height = 1080,
+            BitrateKbps = 5000
         });
         public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
         {
@@ -1210,6 +1216,7 @@ public class ServiceTests
             backend.LogAdded += entry => liveLogs.Add(entry);
 
             await vm.InitializeAsync();
+            vm.SkipIfSourceBitrateLower = false; // sample_test.mp4 is a tiny ~196 kbps synthetic clip
             await vm.AddVideoFilesAsync(new[] { v1 });
             await vm.StartAllAsync();
 
@@ -1329,7 +1336,8 @@ public class ServiceTests
             FileSizeBytes = File.Exists(filePath) ? new FileInfo(filePath).Length : 1024,
             Duration = TimeSpan.FromSeconds(5),
             Width = 1280,
-            Height = 720
+            Height = 720,
+            BitrateKbps = 5000
         });
 
         public async Task TranscodeAsync(
@@ -1661,6 +1669,158 @@ public class ServiceTests
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class VariableProbeFFmpegService : IFFmpegService
+    {
+        private readonly Dictionary<string, (int W, int H, int Kbps)> _specByName;
+        public List<string> TranscodedFiles { get; } = new();
+
+        public VariableProbeFFmpegService(Dictionary<string, (int W, int H, int Kbps)> specByName)
+            => _specByName = specByName;
+
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default)
+        {
+            string name = Path.GetFileName(filePath);
+            var (w, h, kbps) = _specByName.TryGetValue(name, out var s) ? s : (1920, 1080, 5000);
+            return Task.FromResult(new VideoFileInfo
+            {
+                FilePath = filePath,
+                FileName = name,
+                FileSizeBytes = File.Exists(filePath) ? new FileInfo(filePath).Length : 1024,
+                Duration = TimeSpan.FromSeconds(10),
+                Width = w,
+                Height = h,
+                BitrateKbps = kbps,
+                VideoCodec = "h264"
+            });
+        }
+
+        public Task TranscodeAsync(
+            string inputPath,
+            string outputPath,
+            ConversionProfile profile,
+            VideoFileInfo sourceInfo,
+            HardwareVendor activeVendor,
+            IProgress<TranscodeProgress>? progress,
+            Action<System.Diagnostics.Process>? onProcessStarted,
+            CancellationToken ct = default)
+        {
+            TranscodedFiles.Add(Path.GetFileName(inputPath));
+            File.WriteAllBytes(outputPath, new byte[256]);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task FixedResolution_PreservesSmallerSourceResolution_And_SkipsLowerBitrateTasks()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_skip_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string smallLowBitrate = Path.Combine(dir, "small_low.mp4");   // 720p, 700 kbps (< 720p target ~1081 kbps) -> skip, preserve resolution
+        string smallHighBitrate = Path.Combine(dir, "small_high.mp4"); // 720p, 3500 kbps (>= target) -> keep 720p, transcode
+        string fhdLowBitrate = Path.Combine(dir, "fhd_low.mp4");       // 1080p, 1200 kbps (< 1080p target ~1965 kbps) -> skip
+        foreach (var f in new[] { smallLowBitrate, smallHighBitrate, fhdLowBitrate })
+        {
+            File.WriteAllBytes(f, new byte[1024]);
+        }
+        string settingsPath = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var fakeFfmpeg = new VariableProbeFFmpegService(new Dictionary<string, (int, int, int)>
+            {
+                ["small_low.mp4"] = (1280, 720, 700),
+                ["small_high.mp4"] = (1280, 720, 3500),
+                ["fhd_low.mp4"] = (1920, 1080, 1200)
+            });
+
+            var settingsService = new AppSettingsService(settingsPath);
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                fakeFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: settingsService);
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), settingsService, autoInitialize: false);
+            await vm.InitializeAsync();
+
+            vm.SelectedCodec = VideoCodecType.HEVC;
+            vm.QualityValue = 27;
+            vm.SelectedResolution = ResolutionPreset.P1080_FHD; // fixed 1920px
+            vm.DeleteSourceAfterConversion = true; // skipped sources must NEVER be deleted
+
+            await vm.AddVideoFilesAsync(new[] { smallLowBitrate, smallHighBitrate, fhdLowBitrate });
+
+            // Smaller source under fixed 1080P displays original preserved resolution
+            var tSmallLow = vm.Tasks.First(t => t.FileName == "small_low.mp4");
+            var tSmallHigh = vm.Tasks.First(t => t.FileName == "small_high.mp4");
+            var tFhdLow = vm.Tasks.First(t => t.FileName == "fhd_low.mp4");
+            Assert.Contains("保持原始 (1280×720)", tSmallLow.TargetResolution);
+            Assert.Contains("保持原始 (1280×720)", tSmallHigh.TargetResolution);
+
+            await vm.StartAllAsync();
+
+            Assert.Equal(ConversionTaskStatus.Skipped, tSmallLow.Status);
+            Assert.Equal(ConversionTaskStatus.Skipped, tFhdLow.Status);
+            Assert.Equal(ConversionTaskStatus.Completed, tSmallHigh.Status);
+
+            // Only small_high.mp4 was sent to FFmpeg
+            Assert.Equal(new[] { "small_high.mp4" }, fakeFfmpeg.TranscodedFiles.ToArray());
+
+            // Skipped source files must remain intact even when DeleteSourceAfterConversion is enabled
+            Assert.True(File.Exists(smallLowBitrate));
+            Assert.True(File.Exists(fhdLowBitrate));
+            Assert.False(tSmallLow.SourceDeleted);
+
+            // ClearCompleted removes both Completed and Skipped processed entries
+            Assert.True(vm.HasProcessedTasks);
+            await vm.ClearCompletedAsync();
+            Assert.Empty(vm.Tasks);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task FFmpegService_FixedResolutionLargerThanSource_DoesNotUpscale()
+    {
+        string sampleInput = ResolveSampleVideoPath(); // 1280x720
+        string outPath = Path.Combine(Path.GetTempPath(), $"vc_no_upscale_{Guid.NewGuid():N}.mp4");
+        try
+        {
+            var svc = new FFmpegService(new ResolutionService());
+            var probe = await svc.ProbeVideoAsync(sampleInput);
+            Assert.Equal(1280, probe.Width);
+            Assert.Equal(720, probe.Height);
+
+            var profile = new ConversionProfile
+            {
+                Codec = VideoCodecType.H264,
+                Container = ContainerFormat.MP4,
+                Resolution = ResolutionPreset.P2160_4K, // fixed 3840px > 1280x720 source
+                Acceleration = HardwareVendor.CPU,
+                Quality = 28
+            };
+
+            await svc.TranscodeAsync(sampleInput, outPath, profile, probe, HardwareVendor.CPU, null, null);
+            var outProbe = await svc.ProbeVideoAsync(outPath);
+            Assert.Equal(1280, outProbe.Width);
+            Assert.Equal(720, outProbe.Height);
+        }
+        finally
+        {
+            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
         }
     }
 }

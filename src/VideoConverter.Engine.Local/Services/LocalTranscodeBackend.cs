@@ -472,7 +472,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         FileName = Path.GetFileName(filePath),
                         FileInfo = probeInfo,
                         Status = ConversionTaskStatus.Ready,
-                        TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge),
+                        TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge, probeInfo),
                         CodecSummary = $"{profile.Codec} / {profile.Container}",
                         EngineBadge = profile.Acceleration == HardwareVendor.CPU ? "CPU软编" : "硬件加速",
                         EngineColorHex = profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981",
@@ -971,7 +971,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             : request.OutputDirectory;
 
         task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
-        task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
+        task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge, task.FileInfo);
         task.CodecSummary = $"{profile.Codec} / {profile.Container}";
 
         var hwSnapshot = DetectHardwareWithCurrentFFmpeg();
@@ -995,7 +995,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
             Preset = profile.Preset,
             CopyAudio = profile.CopyAudio,
             OutputDirectory = profile.OutputDirectory,
-            OverwriteExisting = profile.OverwriteExisting
+            OverwriteExisting = profile.OverwriteExisting,
+            SkipIfSourceBitrateLower = profile.SkipIfSourceBitrateLower
         };
 
         if (activeVendor != HardwareVendor.CPU)
@@ -1062,7 +1063,33 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 task.EngineBadge = activeVendor != HardwareVendor.CPU
                     ? $"{activeVendor} 硬解+硬编"
                     : "CPU多核软编";
+                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge, task.FileInfo);
                 NotifyTaskUpdated(task);
+            }
+
+            int sourceBitrateKbps = task.FileInfo.EffectiveBitrateKbps;
+            int targetBitrateKbps = BitrateEstimator.EstimateTargetBitrateKbps(effectiveProfile, task.FileInfo);
+            if (effectiveProfile.SkipIfSourceBitrateLower &&
+                sourceBitrateKbps > 0 &&
+                targetBitrateKbps > 0 &&
+                sourceBitrateKbps < targetBitrateKbps)
+            {
+                task.Status = ConversionTaskStatus.Skipped;
+                task.Progress = 100.0;
+                task.Fps = 0;
+                task.Speed = "--";
+                task.Eta = "已跳过";
+                task.OutputPath = string.Empty;
+                task.OutputSizeBytes = 0;
+                task.CanDownload = false;
+                task.SourceDeleted = false;
+                task.ErrorMessage = string.Empty;
+                task.EngineBadge = $"跳过 ({sourceBitrateKbps} < {targetBitrateKbps} kbps)";
+                task.EngineColorHex = "#8B5CF6";
+                task.CompletedAt = DateTimeOffset.Now;
+                task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+                WriteLog("INFO", "Transcode", $"跳过转码 [{task.FileName}] | 原始码率 {sourceBitrateKbps} kbps 小于目标码率 {targetBitrateKbps} kbps");
+                return;
             }
 
             if (!isSambaOutput)
@@ -1371,6 +1398,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         {
             removed = _tasks.RemoveAll(t =>
                 t.Status == ConversionTaskStatus.Completed ||
+                t.Status == ConversionTaskStatus.Skipped ||
                 t.Status == ConversionTaskStatus.Cancelled ||
                 t.Status == ConversionTaskStatus.Failed);
         }
@@ -1501,7 +1529,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             {
                 task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
                 task.CodecSummary = $"{profile.Codec} / {profile.Container}";
-                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
+                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge, task.FileInfo);
             }
         }
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
@@ -1674,11 +1702,14 @@ public class LocalTranscodeBackend : ITranscodeBackend
             }
 
             int completed = _tasks.Count(t => t.Status == ConversionTaskStatus.Completed);
+            int skipped = _tasks.Count(t => t.Status == ConversionTaskStatus.Skipped);
             int processing = _tasks.Count(t => t.Status == ConversionTaskStatus.Processing);
             int paused = _tasks.Count(t => t.Status == ConversionTaskStatus.Paused);
             int failed = _tasks.Count(t => t.Status == ConversionTaskStatus.Failed);
 
-            _statusSummary = $"队列: {total} 个 | 完成: {completed} | 处理中: {processing} | 暂停: {paused} | 失败: {failed}";
+            _statusSummary = skipped > 0
+                ? $"队列: {total} 个 | 完成: {completed} | 跳过: {skipped} | 处理中: {processing} | 暂停: {paused} | 失败: {failed}"
+                : $"队列: {total} 个 | 完成: {completed} | 处理中: {processing} | 暂停: {paused} | 失败: {failed}";
             _globalProgress = Math.Clamp(_tasks.Sum(t => t.Progress) / total, 0, 100);
         }
     }
@@ -1837,16 +1868,33 @@ public class LocalTranscodeBackend : ITranscodeBackend
         HardwareOptions = e.HardwareOptions
     };
 
-    private static string FormatResolutionDescription(ResolutionPreset preset, int custom) => preset switch
+    private static string FormatResolutionDescription(ResolutionPreset preset, int custom, VideoFileInfo? sourceInfo = null)
     {
-        ResolutionPreset.Original => "保持原始尺寸",
-        ResolutionPreset.P2160_4K => "最长边 4K (3840px)",
-        ResolutionPreset.P1440_2K => "最长边 2K (2560px)",
-        ResolutionPreset.P1080_FHD => "最长边 1080P (1920px)",
-        ResolutionPreset.P720_HD => "最长边 720P (1280px)",
-        ResolutionPreset.Custom => $"最长边 {custom}px",
-        _ => "保持原始"
-    };
+        if (preset == ResolutionPreset.Original)
+        {
+            return "保持原始尺寸";
+        }
+
+        int maxLongEdge = preset == ResolutionPreset.Custom
+            ? custom
+            : (int)preset;
+
+        if (sourceInfo != null && sourceInfo.Width > 0 && sourceInfo.Height > 0 &&
+            Math.Max(sourceInfo.Width, sourceInfo.Height) <= maxLongEdge)
+        {
+            return $"保持原始 ({sourceInfo.Width}×{sourceInfo.Height})";
+        }
+
+        return preset switch
+        {
+            ResolutionPreset.P2160_4K => "最长边 4K (3840px)",
+            ResolutionPreset.P1440_2K => "最长边 2K (2560px)",
+            ResolutionPreset.P1080_FHD => "最长边 1080P (1920px)",
+            ResolutionPreset.P720_HD => "最长边 720P (1280px)",
+            ResolutionPreset.Custom => $"最长边 {custom}px",
+            _ => "保持原始"
+        };
+    }
 
     private void InvalidateSambaCache(string serverId)
     {

@@ -242,6 +242,7 @@ public partial class TaskItemViewModel : ObservableObject
         ConversionTaskStatus.Processing => "转换中",
         ConversionTaskStatus.Paused => "已暂停",
         ConversionTaskStatus.Completed => SourceDeleted ? "已完成 (已删原文件)" : "已完成",
+        ConversionTaskStatus.Skipped => "已跳过 (低码率)",
         ConversionTaskStatus.Failed => "失败",
         ConversionTaskStatus.Cancelled => "已取消",
         _ => "未知"
@@ -253,6 +254,7 @@ public partial class TaskItemViewModel : ObservableObject
         ConversionTaskStatus.Processing => IsDarkTheme ? "#38BDF8" : "#0284C7",
         ConversionTaskStatus.Paused => IsDarkTheme ? "#FBBF24" : "#D97706",
         ConversionTaskStatus.Completed => IsDarkTheme ? "#34D399" : "#10B981",
+        ConversionTaskStatus.Skipped => IsDarkTheme ? "#A78BFA" : "#7C3AED",
         ConversionTaskStatus.Failed => IsDarkTheme ? "#F87171" : "#EF4444",
         ConversionTaskStatus.Cancelled => IsDarkTheme ? "#64748B" : "#94A3B8",
         _ => IsDarkTheme ? "#94A3B8" : "#64748B"

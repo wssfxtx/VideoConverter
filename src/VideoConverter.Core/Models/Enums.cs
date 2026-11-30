@@ -37,6 +37,7 @@ public enum ConversionTaskStatus
     Processing,
     Paused,
     Completed,
+    Skipped,
     Failed,
     Cancelled
 }

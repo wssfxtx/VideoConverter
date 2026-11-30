@@ -334,7 +334,12 @@ public class FFmpegService : IFFmpegService
                 ? profile.CustomLongEdge
                 : (int)profile.Resolution;
 
-            scaleFilter = _resolutionService.BuildScaleFilter(maxLongEdge);
+            int sourceLongEdge = Math.Max(sourceInfo.Width, sourceInfo.Height);
+            bool keepOriginalResolution = sourceInfo.Width > 0 && sourceInfo.Height > 0 && sourceLongEdge <= maxLongEdge;
+            if (!keepOriginalResolution)
+            {
+                scaleFilter = _resolutionService.BuildScaleFilter(maxLongEdge);
+            }
         }
 
         string filterArgs;
