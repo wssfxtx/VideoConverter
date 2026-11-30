@@ -1006,4 +1006,74 @@ public class ServiceTests
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
+
+    private sealed class OutputSizeSimFFmpegService : IFFmpegService
+    {
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default) => Task.FromResult(new VideoFileInfo
+        {
+            FilePath = filePath,
+            FileName = Path.GetFileName(filePath),
+            FileSizeBytes = File.Exists(filePath) ? new FileInfo(filePath).Length : 0,
+            Duration = TimeSpan.FromSeconds(5),
+            Width = 1920,
+            Height = 1080
+        });
+        public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
+        {
+            // Simulate 50% size reduction
+            long outLen = Math.Max(1, sourceInfo.FileSizeBytes / 2);
+            File.WriteAllBytes(outputPath, new byte[outLen]);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task MainViewModel_ComputesTotalSourceAndOutputSizesAndSavings()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_tot_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string f1 = Path.Combine(dir, "a.mp4");
+        string f2 = Path.Combine(dir, "b.mp4");
+        File.WriteAllBytes(f1, new byte[2048]); // 2 KB
+        File.WriteAllBytes(f2, new byte[4096]); // 4 KB
+
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"vc_tot_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath));
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), new AppSettingsService(settingsPath), autoInitialize: false);
+            await vm.InitializeAsync();
+            await vm.AddVideoFilesAsync(new[] { f1, f2 });
+
+            Assert.Equal(6144, vm.TotalSourceSizeBytes);
+            Assert.Equal("6.0 KB", vm.TotalSourceSizeText);
+            Assert.False(vm.HasCompletedOutputSize);
+            Assert.Equal("--", vm.TotalOutputSizeText);
+
+            await vm.StartAllAsync();
+
+            Assert.True(vm.HasCompletedOutputSize);
+            Assert.Equal(3072, vm.TotalOutputSizeBytes);
+            Assert.Equal("3.0 KB", vm.TotalOutputSizeText);
+            Assert.Contains("3.0 KB", vm.TotalSavingsBadgeText);
+            Assert.Contains("-50%", vm.TotalSavingsBadgeText);
+            Assert.Contains("全部 2 个文件已完成转换", vm.TotalSizeCountNote);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
 }

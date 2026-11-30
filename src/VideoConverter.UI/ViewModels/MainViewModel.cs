@@ -32,18 +32,7 @@ public partial class ServerBrowserEntryViewModel : ObservableObject
     public bool IsDirectory => Entry.IsDirectory;
     public bool IsVideo => Entry.IsVideo;
     public string Icon => Entry.IsDirectory ? "📁" : "🎞️";
-    public string SizeText
-    {
-        get
-        {
-            if (Entry.IsDirectory) return "文件夹";
-            long b = Entry.SizeBytes;
-            if (b < 1024) return $"{b} B";
-            if (b < 1024 * 1024) return $"{b / 1024.0:F1} KB";
-            if (b < 1024 * 1024 * 1024) return $"{b / (1024.0 * 1024):F1} MB";
-            return $"{b / (1024.0 * 1024 * 1024):F2} GB";
-        }
-    }
+    public string SizeText => Entry.IsDirectory ? "文件夹" : VideoFileInfo.FormatByteSize(Entry.SizeBytes);
 
     public ServerBrowserEntryViewModel(ServerDirectoryEntry entry)
     {
@@ -66,19 +55,11 @@ public partial class SambaBrowserEntryViewModel : ObservableObject
     public bool IsDirectory => Entry.IsDirectory;
     public bool IsVideo => Entry.IsVideo;
     public bool CanSelect => !Entry.IsShare;
-    public string SizeText
-    {
-        get
-        {
-            if (Entry.IsShare) return "共享根目录";
-            if (Entry.IsDirectory) return "文件夹";
-            long b = Entry.SizeBytes;
-            if (b < 1024) return $"{b} B";
-            if (b < 1024 * 1024) return $"{b / 1024.0:F1} KB";
-            if (b < 1024 * 1024 * 1024) return $"{b / (1024.0 * 1024):F1} MB";
-            return $"{b / (1024.0 * 1024 * 1024):F2} GB";
-        }
-    }
+    public string SizeText => Entry.IsShare
+        ? "共享根目录"
+        : Entry.IsDirectory
+            ? "文件夹"
+            : VideoFileInfo.FormatByteSize(Entry.SizeBytes);
 
     public SambaBrowserEntryViewModel(SambaDirectoryEntry entry)
     {
@@ -571,6 +552,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         OnPropertyChanged(nameof(HasTasks));
+        NotifyTotalSizesChanged();
     }
 
     private void ApplyTaskDto(TranscodeTaskDto dto)
@@ -586,6 +568,56 @@ public partial class MainViewModel : ViewModelBase
             GlobalProgress = Math.Clamp(Tasks.Sum(t => t.Progress) / Tasks.Count, 0, 100);
         }
         GlobalSpeed = dto.Speed;
+        NotifyTotalSizesChanged();
+    }
+
+    public long TotalSourceSizeBytes => Tasks.Sum(t => Math.Max(0L, t.FileInfo.FileSizeBytes));
+    public long CompletedSourceSizeBytes => Tasks.Where(t => t.HasOutputSize).Sum(t => Math.Max(0L, t.FileInfo.FileSizeBytes));
+    public long TotalOutputSizeBytes => Tasks.Where(t => t.HasOutputSize).Sum(t => t.OutputSizeBytes);
+    public bool HasCompletedOutputSize => Tasks.Any(t => t.HasOutputSize);
+
+    public string TotalSourceSizeText => VideoFileInfo.FormatByteSize(TotalSourceSizeBytes);
+    public string TotalOutputSizeText => HasCompletedOutputSize ? VideoFileInfo.FormatByteSize(TotalOutputSizeBytes) : "--";
+
+    public string TotalSavingsBadgeText
+    {
+        get
+        {
+            if (!HasCompletedOutputSize) return string.Empty;
+            long completedSource = CompletedSourceSizeBytes;
+            long delta = completedSource - TotalOutputSizeBytes;
+            double pct = completedSource > 0 ? Math.Abs((double)delta / completedSource * 100.0) : 0;
+            return delta >= 0
+                ? $"已节省 {VideoFileInfo.FormatByteSize(delta)} (-{pct:F0}%)"
+                : $"增加 {VideoFileInfo.FormatByteSize(Math.Abs(delta))} (+{pct:F0}%)";
+        }
+    }
+
+    public string TotalSizeCountNote
+    {
+        get
+        {
+            if (Tasks.Count == 0) return string.Empty;
+            int completedCount = Tasks.Count(t => t.HasOutputSize);
+            if (completedCount == 0) return "尚未有已完成的输出文件";
+            if (completedCount < Tasks.Count)
+            {
+                return $"已统计 {completedCount} / {Tasks.Count} 个已完成文件 (对应原体积 {VideoFileInfo.FormatByteSize(CompletedSourceSizeBytes)})";
+            }
+            return $"全部 {Tasks.Count} 个文件已完成转换";
+        }
+    }
+
+    private void NotifyTotalSizesChanged()
+    {
+        OnPropertyChanged(nameof(TotalSourceSizeBytes));
+        OnPropertyChanged(nameof(CompletedSourceSizeBytes));
+        OnPropertyChanged(nameof(TotalOutputSizeBytes));
+        OnPropertyChanged(nameof(HasCompletedOutputSize));
+        OnPropertyChanged(nameof(TotalSourceSizeText));
+        OnPropertyChanged(nameof(TotalOutputSizeText));
+        OnPropertyChanged(nameof(TotalSavingsBadgeText));
+        OnPropertyChanged(nameof(TotalSizeCountNote));
     }
 
     private void LoadThemeSettings()
@@ -1441,6 +1473,7 @@ public partial class MainViewModel : ViewModelBase
         task.RemoveRequested -= OnTaskRemoveRequested;
         Tasks.Remove(task);
         OnPropertyChanged(nameof(HasTasks));
+        NotifyTotalSizesChanged();
     }
 
     [RelayCommand]

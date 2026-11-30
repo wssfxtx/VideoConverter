@@ -114,7 +114,7 @@ public partial class TaskItemViewModel : ObservableObject
         get
         {
             if (OutputSizeBytes <= 0) return string.Empty;
-            string sizeStr = FormatByteSize(OutputSizeBytes);
+            string sizeStr = VideoFileInfo.FormatByteSize(OutputSizeBytes);
             if (FileInfo.FileSizeBytes > 0)
             {
                 double diffPct = (1.0 - (double)OutputSizeBytes / FileInfo.FileSizeBytes) * 100.0;
@@ -281,13 +281,5 @@ public partial class TaskItemViewModel : ObservableObject
                 Eta = "即将完成";
             }
         }
-    }
-
-    private static string FormatByteSize(long bytes)
-    {
-        if (bytes < 1024) return $"{bytes} B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
-        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024):F1} MB";
-        return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
     }
 }

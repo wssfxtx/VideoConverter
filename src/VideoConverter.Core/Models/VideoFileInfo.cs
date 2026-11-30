@@ -16,14 +16,13 @@ public class VideoFileInfo
 
     public string ResolutionText => (Width > 0 && Height > 0) ? $"{Width} × {Height}" : "未知";
 
-    public string FileSizeFormatted
+    public string FileSizeFormatted => FormatByteSize(FileSizeBytes);
+
+    public static string FormatByteSize(long bytes)
     {
-        get
-        {
-            if (FileSizeBytes < 1024) return $"{FileSizeBytes} B";
-            if (FileSizeBytes < 1024 * 1024) return $"{FileSizeBytes / 1024.0:F1} KB";
-            if (FileSizeBytes < 1024 * 1024 * 1024) return $"{FileSizeBytes / (1024.0 * 1024):F1} MB";
-            return $"{FileSizeBytes / (1024.0 * 1024 * 1024):F2} GB";
-        }
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024):F1} MB";
+        return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
     }
 }
