@@ -92,11 +92,82 @@ var webRootPath = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
 if (Directory.Exists(webRootPath))
 {
     app.UseDefaultFiles();
+
+    // Serve pre-compressed .br / .gz WASM assets and cache immutable _framework bundles
+    app.Use(async (context, next) =>
+    {
+        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+        {
+            string reqPath = context.Request.Path.Value ?? "/";
+            if (reqPath == "/") reqPath = "/index.html";
+
+            string relPath = reqPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+            string fullOriginal = Path.GetFullPath(Path.Combine(webRootPath, relPath));
+            string fullRoot = Path.GetFullPath(webRootPath);
+
+            if (fullOriginal.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) &&
+                !reqPath.EndsWith(".br", StringComparison.OrdinalIgnoreCase) &&
+                !reqPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(fullOriginal))
+            {
+                string acceptEnc = context.Request.Headers.AcceptEncoding.ToString();
+                string? compressedPath = null;
+                string? encoding = null;
+
+                if (acceptEnc.Contains("br", StringComparison.OrdinalIgnoreCase) && File.Exists(fullOriginal + ".br"))
+                {
+                    compressedPath = fullOriginal + ".br";
+                    encoding = "br";
+                }
+                else if (acceptEnc.Contains("gzip", StringComparison.OrdinalIgnoreCase) && File.Exists(fullOriginal + ".gz"))
+                {
+                    compressedPath = fullOriginal + ".gz";
+                    encoding = "gzip";
+                }
+
+                if (compressedPath != null && encoding != null)
+                {
+                    if (!contentTypeProvider.TryGetContentType(fullOriginal, out string? mimeType))
+                    {
+                        mimeType = "application/octet-stream";
+                    }
+
+                    context.Response.ContentType = mimeType;
+                    context.Response.Headers.ContentEncoding = encoding;
+                    context.Response.Headers.Vary = "Accept-Encoding";
+                    context.Response.Headers.CacheControl = reqPath.StartsWith("/_framework/", StringComparison.OrdinalIgnoreCase) &&
+                        !reqPath.EndsWith("dotnet.boot.js", StringComparison.OrdinalIgnoreCase)
+                        ? "public, max-age=31536000, immutable"
+                        : "no-cache";
+
+                    if (HttpMethods.IsHead(context.Request.Method))
+                    {
+                        context.Response.ContentLength = new FileInfo(compressedPath).Length;
+                        return;
+                    }
+
+                    await context.Response.SendFileAsync(compressedPath, context.RequestAborted);
+                    return;
+                }
+            }
+        }
+
+        await next();
+    });
+
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = new PhysicalFileProvider(webRootPath),
         ContentTypeProvider = contentTypeProvider,
-        ServeUnknownFileTypes = true
+        ServeUnknownFileTypes = true,
+        OnPrepareResponse = ctx =>
+        {
+            string p = ctx.Context.Request.Path.Value ?? string.Empty;
+            ctx.Context.Response.Headers.CacheControl = p.StartsWith("/_framework/", StringComparison.OrdinalIgnoreCase) &&
+                !p.EndsWith("dotnet.boot.js", StringComparison.OrdinalIgnoreCase)
+                ? "public, max-age=31536000, immutable"
+                : "no-cache";
+        }
     });
 }
 
@@ -125,8 +196,8 @@ app.MapPut("/api/settings", (AppSettings settings, IAppSettingsService settingsS
 app.MapGet("/api/queue", async (ITranscodeBackend backend, CancellationToken ct) =>
     Results.Ok(await backend.GetQueueSnapshotAsync(ct)));
 
-app.MapGet("/api/browse", async (string? path, ITranscodeBackend backend, CancellationToken ct) =>
-    Results.Ok(await backend.BrowseServerDirectoryAsync(path, ct)));
+app.MapGet("/api/browse", async (string? path, bool? refresh, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.BrowseServerDirectoryAsync(path, refresh ?? false, ct)));
 
 app.MapPost("/api/queue/server-paths", async (AddPathsRequest req, ITranscodeBackend backend, CancellationToken ct) =>
     Results.Ok(await backend.AddServerPathsAsync(req.Paths, req.Profile, req.SaveToSourceDirectory, req.OutputDirectory, ct)));
@@ -253,11 +324,11 @@ app.MapDelete("/api/samba/servers/{id}", async (string id, ITranscodeBackend bac
 app.MapPost("/api/samba/test", async (SambaServerConfig server, ITranscodeBackend backend, CancellationToken ct) =>
     Results.Ok(await backend.TestSambaConnectionAsync(server, ct)));
 
-app.MapGet("/api/samba/browse", async (string serverId, string? shareName, string? path, ITranscodeBackend backend, CancellationToken ct) =>
+app.MapGet("/api/samba/browse", async (string serverId, string? shareName, string? path, bool? refresh, ITranscodeBackend backend, CancellationToken ct) =>
 {
     try
     {
-        return Results.Ok(await backend.BrowseSambaDirectoryAsync(serverId, shareName, path, ct));
+        return Results.Ok(await backend.BrowseSambaDirectoryAsync(serverId, shareName, path, refresh ?? false, ct));
     }
     catch (Exception ex)
     {

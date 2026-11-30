@@ -417,6 +417,9 @@ public class ServiceTests
             Assert.Equal(100.0, task.Progress);
             Assert.Equal("显卡不兼容已切CPU软编", task.EngineBadge);
             Assert.True(File.Exists(task.OutputPath));
+            Assert.True(task.OutputSizeBytes > 0);
+            Assert.True(task.HasOutputSize);
+            Assert.Contains("输出:", task.OutputSizeDisplay);
         }
         finally
         {
@@ -692,10 +695,109 @@ public class ServiceTests
                 Assert.Equal("sample_converted.mp4", downloaded.Value.FileName);
                 Assert.True(downloaded.Value.Stream.Length > 0);
             }
+            Assert.True(after.Tasks[0].OutputSizeBytes > 0);
         }
         finally
         {
             try { Directory.Delete(smbRoot, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public void MainViewModel_DefaultsToTwoMbpsProfile()
+    {
+        var profile = new ConversionProfile();
+        Assert.Equal(27, profile.Quality);
+
+        var (vm, _) = CreateTestViewModel();
+        Assert.Equal(27, vm.QualityValue);
+        Assert.Equal("1.7 ~ 2.5 Mbps", vm.EstimatedBitrate);
+        Assert.Contains("2Mbps", vm.QualityTierName);
+    }
+
+    private sealed class CountingFFmpegService : IFFmpegService
+    {
+        public int ProbeCount { get; private set; }
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default)
+        {
+            ProbeCount++;
+            return Task.FromResult(new VideoFileInfo
+            {
+                FilePath = filePath,
+                FileName = Path.GetFileName(filePath),
+                FileSizeBytes = 1024,
+                Duration = TimeSpan.FromSeconds(5),
+                Width = 1920,
+                Height = 1080
+            });
+        }
+        public Task TranscodeAsync(string inputPath, string outputPath, ConversionProfile profile, VideoFileInfo sourceInfo, HardwareVendor activeVendor, IProgress<TranscodeProgress>? progress, Action<System.Diagnostics.Process>? onProcessStarted, CancellationToken ct = default)
+            => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task LocalTranscodeBackend_CachesDirectoryListingAndReportsImportProgress()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"vc_cache_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        string v1 = Path.Combine(root, "one.mp4");
+        string v2 = Path.Combine(root, "two.mp4");
+        File.WriteAllText(v1, "dummy1");
+        File.WriteAllText(v2, "dummy2");
+
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"vc_cache_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var countingFfmpeg = new CountingFFmpegService();
+            var backend = new LocalTranscodeBackend(
+                new HardwareDetectionService(),
+                countingFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                allowedMediaRoots: new[] { root },
+                settingsService: new AppSettingsService(settingsPath));
+
+            // 1. Directory listing cache + forceRefresh
+            var firstListing = await backend.BrowseServerDirectoryAsync(root);
+            Assert.Equal(2, firstListing.Entries.Count);
+
+            string v3 = Path.Combine(root, "three.mp4");
+            File.WriteAllText(v3, "dummy3");
+
+            var cachedListing = await backend.BrowseServerDirectoryAsync(root, forceRefresh: false);
+            Assert.Equal(2, cachedListing.Entries.Count);
+
+            var refreshedListing = await backend.BrowseServerDirectoryAsync(root, forceRefresh: true);
+            Assert.Equal(3, refreshedListing.Entries.Count);
+
+            // 2. Import progress snapshots emitted & probe cache reused on re-add
+            var importSnapshots = new List<QueueSnapshotDto>();
+            backend.QueueSnapshotReceived += snap => importSnapshots.Add(snap);
+
+            var addedSnap = await backend.AddLocalPathsAsync(
+                new[] { root },
+                new ConversionProfile(),
+                saveToSource: true,
+                outputDir: null);
+
+            Assert.Equal(3, addedSnap.Tasks.Count);
+            Assert.Equal(3, countingFfmpeg.ProbeCount);
+            Assert.Contains(importSnapshots, s => s.IsImporting);
+            Assert.False(addedSnap.IsImporting);
+
+            await backend.ClearAllAsync();
+            await backend.AddLocalPathsAsync(new[] { root }, new ConversionProfile(), saveToSource: true, outputDir: null);
+            Assert.Equal(3, countingFfmpeg.ProbeCount); // Probed files served from probe cache without re-running ffprobe
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
         }
     }

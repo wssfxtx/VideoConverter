@@ -269,10 +269,33 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
         }
     }
 
-    public async Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, CancellationToken ct = default)
+    private readonly Dictionary<string, ServerDirectoryListing> _serverBrowseCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SambaDirectoryListing> _sambaBrowseCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public async Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, bool forceRefresh = false, CancellationToken ct = default)
     {
-        string query = string.IsNullOrWhiteSpace(path) ? "" : $"?path={Uri.EscapeDataString(path)}";
-        return await _http.GetFromJsonAsync($"api/browse{query}", VideoConverterJsonContext.Default.ServerDirectoryListing, ct) ?? new ServerDirectoryListing();
+        string cacheKey = path ?? string.Empty;
+        if (!forceRefresh && _serverBrowseCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        var queryParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(path))
+            queryParts.Add($"path={Uri.EscapeDataString(path)}");
+        if (forceRefresh)
+            queryParts.Add("refresh=true");
+
+        string query = queryParts.Count > 0 ? "?" + string.Join("&", queryParts) : string.Empty;
+        var listing = await _http.GetFromJsonAsync($"api/browse{query}", VideoConverterJsonContext.Default.ServerDirectoryListing, ct)
+            ?? new ServerDirectoryListing();
+
+        _serverBrowseCache[cacheKey] = listing;
+        if (!string.IsNullOrWhiteSpace(listing.CurrentPath))
+        {
+            _serverBrowseCache[listing.CurrentPath] = listing;
+        }
+        return listing;
     }
 
     public async Task<QueueSnapshotDto> AddServerPathsAsync(
@@ -346,11 +369,24 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     {
         var resp = await _http.PostAsJsonAsync("api/samba/servers", server, VideoConverterJsonContext.Default.SambaServerConfig, ct);
         resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.SambaServerConfig, ct) ?? server;
+        var saved = await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.SambaServerConfig, ct) ?? server;
+        InvalidateSambaClientCache(saved.Id);
+        return saved;
     }
 
     public async Task DeleteSambaServerAsync(string serverId, CancellationToken ct = default)
-        => await _http.DeleteAsync($"api/samba/servers/{Uri.EscapeDataString(serverId)}", ct);
+    {
+        await _http.DeleteAsync($"api/samba/servers/{Uri.EscapeDataString(serverId)}", ct);
+        InvalidateSambaClientCache(serverId);
+    }
+
+    private void InvalidateSambaClientCache(string serverId)
+    {
+        foreach (var key in _sambaBrowseCache.Keys.Where(k => k.StartsWith(serverId + "|", StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            _sambaBrowseCache.Remove(key);
+        }
+    }
 
     public async Task<SambaConnectionTestResult> TestSambaConnectionAsync(SambaServerConfig server, CancellationToken ct = default)
     {
@@ -364,13 +400,22 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
         string serverId,
         string? shareName,
         string? relativePath,
+        bool forceRefresh = false,
         CancellationToken ct = default)
     {
+        string cacheKey = $"{serverId}|{shareName ?? string.Empty}|{relativePath ?? string.Empty}";
+        if (!forceRefresh && _sambaBrowseCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
         string url = $"api/samba/browse?serverId={Uri.EscapeDataString(serverId)}";
         if (!string.IsNullOrWhiteSpace(shareName))
             url += $"&shareName={Uri.EscapeDataString(shareName)}";
         if (!string.IsNullOrWhiteSpace(relativePath))
             url += $"&path={Uri.EscapeDataString(relativePath)}";
+        if (forceRefresh)
+            url += "&refresh=true";
 
         var resp = await _http.GetAsync(url, ct);
         if (!resp.IsSuccessStatusCode)
@@ -378,8 +423,10 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
             string msg = await resp.Content.ReadAsStringAsync(ct);
             throw new HttpRequestException($"浏览 Samba 目录失败 ({resp.StatusCode}): {msg}");
         }
-        return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.SambaDirectoryListing, ct)
+        var listing = await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.SambaDirectoryListing, ct)
                ?? new SambaDirectoryListing();
+        _sambaBrowseCache[cacheKey] = listing;
+        return listing;
     }
 
     public async Task<QueueSnapshotDto> AddSambaPathsAsync(AddSambaPathsRequest request, CancellationToken ct = default)

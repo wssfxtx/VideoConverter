@@ -56,6 +56,7 @@ public class TranscodeTaskDto
     public bool SourceDeleted { get; set; }
     public bool CanDownload { get; set; }
     public bool IsUploadedSource { get; set; }
+    public long OutputSizeBytes { get; set; }
 }
 
 public class QueueSnapshotDto
@@ -65,6 +66,9 @@ public class QueueSnapshotDto
     public double GlobalProgress { get; set; }
     public string GlobalSpeed { get; set; } = "0.0x";
     public string StatusSummary { get; set; } = string.Empty;
+    public bool IsImporting { get; set; }
+    public double ImportProgress { get; set; }
+    public string ImportStatusText { get; set; } = string.Empty;
     public List<TranscodeTaskDto> Tasks { get; set; } = new();
 }
 

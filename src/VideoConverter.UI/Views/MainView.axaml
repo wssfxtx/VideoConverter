@@ -125,6 +125,20 @@
                                          Height="4" Foreground="{DynamicResource AccentCyanBrush}" Background="{DynamicResource ProgressTrackBrush}" Margin="0,6,0,0" CornerRadius="2" />
                         </Grid>
                     </Border>
+
+                    <Border IsVisible="{Binding IsImportingFiles}"
+                            Background="{DynamicResource BannerUpdateBgBrush}" BorderBrush="{DynamicResource BannerUpdateBorderBrush}" BorderThickness="0,0,0,1"
+                            Padding="14,8">
+                        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
+                            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <PathIcon Data="{StaticResource IconFolder}" Width="13" Height="13" Foreground="{DynamicResource AccentOrangeBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding ImportStatusText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding ImportProgress, StringFormat='{}{0:F0}%'}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentOrangeBrush}" VerticalAlignment="Center" />
+                            <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" Value="{Binding ImportProgress}" Maximum="100"
+                                         Height="4" Foreground="{DynamicResource AccentOrangeBrush}" Background="{DynamicResource ProgressTrackBrush}" Margin="0,6,0,0" CornerRadius="2" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
 
                 <!-- ================= 4. CONFIGURATION DECK (4 CYBER CARDS) ================= -->
@@ -247,12 +261,12 @@
                                         <TextBlock Text="21 (优质)" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" />
                                     </Button>
                                     <Button Grid.Column="2" Command="{Binding SetQualityPresetCommand}" CommandParameter="24"
-                                            Padding="0" Height="20" HorizontalContentAlignment="Center" Background="{DynamicResource PresetActiveBgBrush}" BorderThickness="1" BorderBrush="{DynamicResource PresetActiveBorderBrush}" Margin="1,0">
-                                        <TextBlock Text="24 (平衡)" FontSize="9" Foreground="{DynamicResource PresetActiveTextBrush}" FontWeight="Bold" />
-                                    </Button>
-                                    <Button Grid.Column="3" Command="{Binding SetQualityPresetCommand}" CommandParameter="28"
                                             Padding="0" Height="20" HorizontalContentAlignment="Center" Background="{DynamicResource PillBgBrush}" BorderThickness="0" Margin="1,0">
-                                        <TextBlock Text="28 (紧凑)" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <TextBlock Text="24 (清晰)" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" />
+                                    </Button>
+                                    <Button Grid.Column="3" Command="{Binding SetQualityPresetCommand}" CommandParameter="27"
+                                            Padding="0" Height="20" HorizontalContentAlignment="Center" Background="{DynamicResource PresetActiveBgBrush}" BorderThickness="1" BorderBrush="{DynamicResource PresetActiveBorderBrush}" Margin="1,0">
+                                        <TextBlock Text="27 (2M推荐)" FontSize="9" Foreground="{DynamicResource PresetActiveTextBrush}" FontWeight="Bold" />
                                     </Button>
                                     <Button Grid.Column="4" Command="{Binding SetQualityPresetCommand}" CommandParameter="32"
                                             Padding="0" Height="20" HorizontalContentAlignment="Center" Background="{DynamicResource PillBgBrush}" BorderThickness="0" Margin="1,0">
@@ -433,6 +447,14 @@
 
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="10,0">
                                                     <TextBlock Text="{Binding FileInfo.FileSizeFormatted}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                                    <Border IsVisible="{Binding HasOutputSize}"
+                                                            Background="{DynamicResource BannerDownloadBgBrush}" BorderBrush="{DynamicResource BannerDownloadBorderBrush}" BorderThickness="1"
+                                                            CornerRadius="3" Padding="6,2">
+                                                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                            <PathIcon Data="{StaticResource IconArrowRight}" Width="9" Height="9" Foreground="{DynamicResource AccentGreenDarkBrush}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding OutputSizeDisplay}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentGreenDarkBrush}" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Border>
                                                     <Border Background="{DynamicResource PillBgBrush}" CornerRadius="3" Padding="6,2">
                                                         <TextBlock Text="{Binding FileInfo.ResolutionText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
                                                     </Border>
@@ -591,7 +613,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <Grid ColumnDefinitions="Auto,*">
+                        <Grid ColumnDefinitions="Auto,*,Auto">
                             <Button Grid.Column="0" Command="{Binding NavigateServerParentCommand}"
                                     IsEnabled="{Binding CanGoServerParent}"
                                     Height="28" FontSize="11" Margin="0,0,8,0" Padding="10,2">
@@ -603,6 +625,14 @@
                             <Border Grid.Column="1" Background="{DynamicResource PillBgBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="10,4">
                                 <TextBlock Text="{Binding ServerCurrentPath}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             </Border>
+                            <Button Grid.Column="2" Command="{Binding RefreshServerDirectoryCommand}"
+                                    IsEnabled="{Binding !IsServerLoading}"
+                                    Height="28" FontSize="11" Margin="8,0,0,0" Padding="10,2" ToolTip.Tip="重新扫描当前目录（跳过缓存）">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <PathIcon Data="{StaticResource IconRefresh}" Width="11" Height="11" />
+                                    <TextBlock Text="刷新" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </Grid>
                     </StackPanel>
 

@@ -64,6 +64,9 @@ public partial class TaskItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _canDownload;
 
+    [ObservableProperty]
+    private long _outputSizeBytes;
+
     partial void OnSourceDeletedChanged(bool value) => OnPropertyChanged(nameof(StatusBadgeText));
     partial void OnIsDarkThemeChanged(bool value) => OnPropertyChanged(nameof(StatusColorHex));
     partial void OnCanDownloadChanged(bool value)
@@ -72,11 +75,34 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanDownloadOutput));
     }
 
+    partial void OnOutputSizeBytesChanged(long value)
+    {
+        OnPropertyChanged(nameof(HasOutputSize));
+        OnPropertyChanged(nameof(OutputSizeDisplay));
+    }
+
     public bool CanPause => Status == ConversionTaskStatus.Processing;
     public bool CanResume => Status == ConversionTaskStatus.Paused;
     public bool CanCancel => Status == ConversionTaskStatus.Processing || Status == ConversionTaskStatus.Paused;
     public bool CanOpenFolder => _capabilities.SupportsLocalFolderOpen && Status == ConversionTaskStatus.Completed && File.Exists(OutputPath);
     public bool CanDownloadOutput => _capabilities.SupportsDownloadOutput && Status == ConversionTaskStatus.Completed && CanDownload;
+    public bool HasOutputSize => Status == ConversionTaskStatus.Completed && OutputSizeBytes > 0;
+    public string OutputSizeDisplay
+    {
+        get
+        {
+            if (OutputSizeBytes <= 0) return string.Empty;
+            string sizeStr = FormatByteSize(OutputSizeBytes);
+            if (FileInfo.FileSizeBytes > 0)
+            {
+                double diffPct = (1.0 - (double)OutputSizeBytes / FileInfo.FileSizeBytes) * 100.0;
+                return diffPct >= 0
+                    ? $"输出: {sizeStr} (-{diffPct:F0}%)"
+                    : $"输出: {sizeStr} (+{Math.Abs(diffPct):F0}%)";
+            }
+            return $"输出: {sizeStr}";
+        }
+    }
 
     public event Action<TaskItemViewModel>? RemoveRequested;
 
@@ -127,6 +153,7 @@ public partial class TaskItemViewModel : ObservableObject
         EngineColorHex = dto.EngineColorHex;
         SourceDeleted = dto.SourceDeleted;
         CanDownload = dto.CanDownload;
+        OutputSizeBytes = dto.OutputSizeBytes;
     }
 
     partial void OnStatusChanged(ConversionTaskStatus value)
@@ -136,6 +163,8 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanCancel));
         OnPropertyChanged(nameof(CanOpenFolder));
         OnPropertyChanged(nameof(CanDownloadOutput));
+        OnPropertyChanged(nameof(HasOutputSize));
+        OnPropertyChanged(nameof(OutputSizeDisplay));
         OnPropertyChanged(nameof(StatusBadgeText));
         OnPropertyChanged(nameof(StatusColorHex));
     }
@@ -229,5 +258,13 @@ public partial class TaskItemViewModel : ObservableObject
                 Eta = "即将完成";
             }
         }
+    }
+
+    private static string FormatByteSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024):F1} MB";
+        return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
     }
 }

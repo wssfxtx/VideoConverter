@@ -27,7 +27,7 @@ public class ConversionProfile
     public ResolutionPreset Resolution { get; set; } = ResolutionPreset.Original;
     public int CustomLongEdge { get; set; } = 1920;
     public HardwareVendor Acceleration { get; set; } = HardwareVendor.Auto;
-    public int Quality { get; set; } = 24; // CRF/CQ value (lower = higher quality)
+    public int Quality { get; set; } = 27; // CRF/CQ value (~2 Mbps default for HEVC 1080p)
     public string Preset { get; set; } = "medium";
     public bool CopyAudio { get; set; } = true;
     public string? OutputDirectory { get; set; }

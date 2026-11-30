@@ -121,16 +121,16 @@ public partial class MainViewModel : ViewModelBase
     private int _customLongEdge = 1920;
 
     [ObservableProperty]
-    private int _qualityValue = 24;
+    private int _qualityValue = 27;
 
     [ObservableProperty]
-    private string _estimatedBitrate = "2.8 ~ 4.2 Mbps";
+    private string _estimatedBitrate = "1.7 ~ 2.5 Mbps";
 
     [ObservableProperty]
-    private string _qualityTierName = "平衡推荐 (黄金档)";
+    private string _qualityTierName = "平衡推荐 (2Mbps 黄金档)";
 
     [ObservableProperty]
-    private string _qualityAdvice = "画质与体积的最佳平衡";
+    private string _qualityAdvice = "画质与体积的最佳黄金平衡";
 
     [ObservableProperty]
     private bool _copyAudio = true;
@@ -208,7 +208,19 @@ public partial class MainViewModel : ViewModelBase
     private double _uploadProgress = 0;
 
     [ObservableProperty]
+    private bool _isImportingFiles = false;
+
+    [ObservableProperty]
+    private double _importProgress = 0;
+
+    [ObservableProperty]
+    private string _importStatusText = string.Empty;
+
+    [ObservableProperty]
     private bool _isServerBrowserOpen = false;
+
+    [ObservableProperty]
+    private bool _isServerLoading = false;
 
     [ObservableProperty]
     private string _serverCurrentPath = string.Empty;
@@ -435,6 +447,9 @@ public partial class MainViewModel : ViewModelBase
         IsAllPaused = snapshot.IsAllPaused;
         GlobalProgress = snapshot.GlobalProgress;
         GlobalSpeed = snapshot.GlobalSpeed;
+        IsImportingFiles = snapshot.IsImporting;
+        ImportProgress = snapshot.ImportProgress;
+        ImportStatusText = snapshot.ImportStatusText ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(snapshot.StatusSummary))
         {
             StatusSummary = snapshot.StatusSummary;
@@ -674,12 +689,12 @@ public partial class MainViewModel : ViewModelBase
             QualityTierName = "优质高保真";
             QualityAdvice = "细节极为丰富，适合影视收藏";
         }
-        else if (crf <= 24)
+        else if (crf <= 27)
         {
-            QualityTierName = "平衡推荐 (黄金档)";
+            QualityTierName = "平衡推荐 (2Mbps 黄金档)";
             QualityAdvice = "画质与体积的最佳黄金平衡";
         }
-        else if (crf <= 28)
+        else if (crf <= 29)
         {
             QualityTierName = "高效压缩";
             QualityAdvice = "体积大幅削减，适合网络分享";
@@ -793,8 +808,18 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task AddVideoFilesAsync(IEnumerable<string> paths)
     {
-        var snapshot = await _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-        ApplyQueueSnapshot(snapshot);
+        IsImportingFiles = true;
+        ImportProgress = 0;
+        ImportStatusText = "正在扫描文件夹中的视频文件...";
+        try
+        {
+            var snapshot = await _backend.AddLocalPathsAsync(paths, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+            ApplyQueueSnapshot(snapshot);
+        }
+        finally
+        {
+            IsImportingFiles = false;
+        }
     }
 
     // ================= MODE C: SERVER DIRECTORY BROWSER =================
@@ -802,23 +827,41 @@ public partial class MainViewModel : ViewModelBase
     public async Task OpenServerBrowserAsync()
     {
         IsServerBrowserOpen = true;
-        await NavigateServerDirectoryAsync(string.IsNullOrWhiteSpace(ServerCurrentPath) ? null : ServerCurrentPath);
+        if (ServerEntries.Count == 0 || string.IsNullOrWhiteSpace(ServerCurrentPath))
+        {
+            await LoadServerDirectoryAsync(string.IsNullOrWhiteSpace(ServerCurrentPath) ? null : ServerCurrentPath, forceRefresh: false);
+        }
     }
 
     [RelayCommand]
     public void CloseServerBrowser() => IsServerBrowserOpen = false;
 
     [RelayCommand]
-    public async Task NavigateServerDirectoryAsync(string? path)
-    {
-        var listing = await _backend.BrowseServerDirectoryAsync(path);
-        ServerCurrentPath = listing.CurrentPath;
-        ServerParentPath = listing.ParentPath;
-        OnPropertyChanged(nameof(CanGoServerParent));
+    public Task NavigateServerDirectoryAsync(string? path)
+        => LoadServerDirectoryAsync(path, forceRefresh: false);
 
-        ServerRootPaths = new ObservableCollection<string>(listing.RootPaths);
-        ServerEntries = new ObservableCollection<ServerBrowserEntryViewModel>(
-            listing.Entries.Select(e => new ServerBrowserEntryViewModel(e)));
+    [RelayCommand]
+    public Task RefreshServerDirectoryAsync()
+        => LoadServerDirectoryAsync(string.IsNullOrWhiteSpace(ServerCurrentPath) ? null : ServerCurrentPath, forceRefresh: true);
+
+    private async Task LoadServerDirectoryAsync(string? path, bool forceRefresh)
+    {
+        IsServerLoading = true;
+        try
+        {
+            var listing = await _backend.BrowseServerDirectoryAsync(path, forceRefresh);
+            ServerCurrentPath = listing.CurrentPath;
+            ServerParentPath = listing.ParentPath;
+            OnPropertyChanged(nameof(CanGoServerParent));
+
+            ServerRootPaths = new ObservableCollection<string>(listing.RootPaths);
+            ServerEntries = new ObservableCollection<ServerBrowserEntryViewModel>(
+                listing.Entries.Select(e => new ServerBrowserEntryViewModel(e)));
+        }
+        finally
+        {
+            IsServerLoading = false;
+        }
     }
 
     [RelayCommand]
@@ -826,7 +869,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!string.IsNullOrWhiteSpace(ServerParentPath))
         {
-            await NavigateServerDirectoryAsync(ServerParentPath);
+            await LoadServerDirectoryAsync(ServerParentPath, forceRefresh: false);
         }
     }
 
@@ -836,7 +879,7 @@ public partial class MainViewModel : ViewModelBase
         if (entry == null) return;
         if (entry.IsDirectory)
         {
-            await NavigateServerDirectoryAsync(entry.FullPath);
+            await LoadServerDirectoryAsync(entry.FullPath, forceRefresh: false);
         }
         else
         {
@@ -855,8 +898,18 @@ public partial class MainViewModel : ViewModelBase
         }
 
         IsServerBrowserOpen = false;
-        var snapshot = await _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-        ApplyQueueSnapshot(snapshot);
+        IsImportingFiles = true;
+        ImportProgress = 0;
+        ImportStatusText = $"正在扫描所选 {selected.Count} 个条目并读取视频信息...";
+        try
+        {
+            var snapshot = await _backend.AddServerPathsAsync(selected, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+            ApplyQueueSnapshot(snapshot);
+        }
+        finally
+        {
+            IsImportingFiles = false;
+        }
     }
 
     [RelayCommand]
@@ -864,8 +917,18 @@ public partial class MainViewModel : ViewModelBase
     {
         if (string.IsNullOrWhiteSpace(ServerCurrentPath)) return;
         IsServerBrowserOpen = false;
-        var snapshot = await _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
-        ApplyQueueSnapshot(snapshot);
+        IsImportingFiles = true;
+        ImportProgress = 0;
+        ImportStatusText = $"正在递归扫描目录 {ServerCurrentPath}...";
+        try
+        {
+            var snapshot = await _backend.AddServerPathsAsync(new[] { ServerCurrentPath }, BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+            ApplyQueueSnapshot(snapshot);
+        }
+        finally
+        {
+            IsImportingFiles = false;
+        }
     }
 
     // ================= MULTI-SERVER SAMBA MANAGER & BROWSER =================
@@ -873,7 +936,10 @@ public partial class MainViewModel : ViewModelBase
     public async Task OpenSambaBrowserAsync()
     {
         IsSambaBrowserOpen = true;
-        await LoadSambaServersAsync();
+        if (SambaServers.Count == 0)
+        {
+            await LoadSambaServersAsync();
+        }
         if (SambaServers.Count == 0)
         {
             StartNewSambaServer();
@@ -1033,16 +1099,16 @@ public partial class MainViewModel : ViewModelBase
     public async Task RefreshSambaDirectoryAsync()
     {
         if (SelectedSambaServer == null) return;
-        await NavigateSambaDirectoryAsync(SelectedSambaServer.Id, SambaCurrentShare, SambaCurrentPath);
+        await NavigateSambaDirectoryAsync(SelectedSambaServer.Id, SambaCurrentShare, SambaCurrentPath, forceRefresh: true);
     }
 
-    public async Task NavigateSambaDirectoryAsync(string serverId, string? shareName, string? relativePath)
+    public async Task NavigateSambaDirectoryAsync(string serverId, string? shareName, string? relativePath, bool forceRefresh = false)
     {
         IsSambaLoading = true;
         SambaStatusMessage = "正在读取 Samba 共享目录...";
         try
         {
-            var listing = await _backend.BrowseSambaDirectoryAsync(serverId, shareName, relativePath);
+            var listing = await _backend.BrowseSambaDirectoryAsync(serverId, shareName, relativePath, forceRefresh);
             SambaCurrentShare = listing.ShareName;
             SambaCurrentPath = listing.CurrentPath;
             SambaParentShare = listing.ParentShareName;
@@ -1099,8 +1165,12 @@ public partial class MainViewModel : ViewModelBase
         }
 
         string share = string.IsNullOrWhiteSpace(SambaCurrentShare) ? selected[0].ShareName : SambaCurrentShare;
+        IsSambaBrowserOpen = false;
         IsSambaLoading = true;
-        SambaStatusMessage = $"正在扫描所选 {selected.Count} 个 Samba 条目...";
+        IsImportingFiles = true;
+        ImportProgress = 0;
+        ImportStatusText = $"正在扫描所选 {selected.Count} 个 Samba 条目...";
+        SambaStatusMessage = ImportStatusText;
         try
         {
             var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
@@ -1113,15 +1183,16 @@ public partial class MainViewModel : ViewModelBase
                 OutputDirectory = OutputDirectory
             });
             ApplyQueueSnapshot(snapshot);
-            IsSambaBrowserOpen = false;
         }
         catch (Exception ex)
         {
             SambaStatusMessage = $"添加失败: {ex.Message}";
+            StatusSummary = SambaStatusMessage;
         }
         finally
         {
             IsSambaLoading = false;
+            IsImportingFiles = false;
         }
     }
 
@@ -1129,8 +1200,12 @@ public partial class MainViewModel : ViewModelBase
     public async Task ImportCurrentSambaFolderAsync()
     {
         if (SelectedSambaServer == null || string.IsNullOrWhiteSpace(SambaCurrentShare)) return;
+        IsSambaBrowserOpen = false;
         IsSambaLoading = true;
-        SambaStatusMessage = "正在递归扫描当前 Samba 目录中的视频文件...";
+        IsImportingFiles = true;
+        ImportProgress = 0;
+        ImportStatusText = "正在递归扫描当前 Samba 目录中的视频文件...";
+        SambaStatusMessage = ImportStatusText;
         try
         {
             var snapshot = await _backend.AddSambaPathsAsync(new AddSambaPathsRequest
@@ -1143,15 +1218,16 @@ public partial class MainViewModel : ViewModelBase
                 OutputDirectory = OutputDirectory
             });
             ApplyQueueSnapshot(snapshot);
-            IsSambaBrowserOpen = false;
         }
         catch (Exception ex)
         {
             SambaStatusMessage = $"导入失败: {ex.Message}";
+            StatusSummary = SambaStatusMessage;
         }
         finally
         {
             IsSambaLoading = false;
+            IsImportingFiles = false;
         }
     }
 

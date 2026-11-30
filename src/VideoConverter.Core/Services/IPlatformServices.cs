@@ -45,7 +45,7 @@ public interface ITranscodeBackend
     Task<QueueSnapshotDto> GetQueueSnapshotAsync(CancellationToken ct = default);
     Task<QueueSnapshotDto> AddLocalPathsAsync(IEnumerable<string> paths, ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default);
     Task<QueueSnapshotDto> AddUploadedFilesAsync(IEnumerable<PickedInputFile> files, ConversionProfile profile, bool saveToSource, string? outputDir, IProgress<double>? uploadProgress = null, CancellationToken ct = default);
-    Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, CancellationToken ct = default);
+    Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, bool forceRefresh = false, CancellationToken ct = default);
     Task<QueueSnapshotDto> AddServerPathsAsync(IEnumerable<string> serverPaths, ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default);
 
     Task StartAllAsync(StartQueueRequest request, CancellationToken ct = default);
@@ -66,6 +66,6 @@ public interface ITranscodeBackend
     Task<SambaServerConfig> SaveSambaServerAsync(SambaServerConfig server, CancellationToken ct = default);
     Task DeleteSambaServerAsync(string serverId, CancellationToken ct = default);
     Task<SambaConnectionTestResult> TestSambaConnectionAsync(SambaServerConfig server, CancellationToken ct = default);
-    Task<SambaDirectoryListing> BrowseSambaDirectoryAsync(string serverId, string? shareName, string? relativePath, CancellationToken ct = default);
+    Task<SambaDirectoryListing> BrowseSambaDirectoryAsync(string serverId, string? shareName, string? relativePath, bool forceRefresh = false, CancellationToken ct = default);
     Task<QueueSnapshotDto> AddSambaPathsAsync(AddSambaPathsRequest request, CancellationToken ct = default);
 }

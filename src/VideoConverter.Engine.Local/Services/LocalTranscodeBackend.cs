@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using VideoConverter.Models;
@@ -26,6 +27,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private readonly List<TranscodeTaskDto> _tasks = new();
     private readonly ConcurrentDictionary<string, Process> _activeProcesses = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _taskCtsMap = new();
+    private readonly ConcurrentDictionary<string, ServerDirectoryListing> _serverBrowseCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SambaDirectoryListing> _sambaBrowseCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, VideoFileInfo> _probeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string _probeCachePath;
+    private readonly object _probeCacheIoLock = new();
 
     private CancellationTokenSource? _queueCts;
     private bool _isRunning;
@@ -35,6 +41,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private string _statusSummary = "等待添加视频文件或文件夹";
     private EngineStatusDto _engineStatus = new();
     private int _isDownloadingFlag;
+    private bool _isImporting;
+    private double _importProgress;
+    private string _importStatusText = string.Empty;
 
     public PlatformCapabilities Capabilities { get; }
 
@@ -80,6 +89,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        _probeCachePath = Path.Combine(GetCacheDirectory(), "probe_cache.json");
+        LoadProbeCache();
     }
 
     private static IEnumerable<string> GetDefaultMediaRoots()
@@ -341,62 +353,123 @@ public class LocalTranscodeBackend : ITranscodeBackend
         bool isUploaded,
         CancellationToken ct)
     {
+        var inputList = paths.ToList();
         HashSet<string> existingPaths;
         lock (_tasksLock)
         {
             existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
         }
 
-        var filesToAdd = new List<string>();
-        foreach (var p in paths)
+        _isImporting = true;
+        _importProgress = 0;
+        _importStatusText = "正在扫描文件夹中的视频文件...";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+
+        bool addedAny = false;
+        try
         {
-            var found = _fileDiscoveryService.FindVideoFiles(p, recursive: true);
-            foreach (var f in found)
+            var filesToAdd = await Task.Run(() =>
             {
-                if (!existingPaths.Contains(f))
+                var collected = new List<string>();
+                foreach (var p in inputList)
                 {
-                    existingPaths.Add(f);
-                    filesToAdd.Add(f);
+                    ct.ThrowIfCancellationRequested();
+                    var found = _fileDiscoveryService.FindVideoFiles(p, recursive: true);
+                    foreach (var f in found)
+                    {
+                        if (!existingPaths.Contains(f))
+                        {
+                            existingPaths.Add(f);
+                            collected.Add(f);
+                        }
+                    }
+                }
+                return collected;
+            }, ct);
+
+            string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+            string? targetDir = saveToSource || string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
+
+            int total = filesToAdd.Count;
+            if (total > 0)
+            {
+                var sw = Stopwatch.StartNew();
+                bool probeCacheUpdated = false;
+
+                for (int i = 0; i < total; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string filePath = filesToAdd[i];
+                    _importProgress = (i * 100.0) / total;
+                    _importStatusText = $"正在读取视频信息 ({i + 1}/{total}): {Path.GetFileName(filePath)}";
+                    if (i == 0 || sw.ElapsedMilliseconds >= 120)
+                    {
+                        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                        sw.Restart();
+                    }
+
+                    var (probeInfo, fromCache) = await ProbeWithCacheAsync(filePath, ct);
+                    if (!fromCache)
+                    {
+                        probeCacheUpdated = true;
+                    }
+
+                    string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir);
+
+                    var dto = new TranscodeTaskDto
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        SourcePath = filePath,
+                        OutputPath = targetPath,
+                        FileName = Path.GetFileName(filePath),
+                        FileInfo = probeInfo,
+                        Status = ConversionTaskStatus.Ready,
+                        TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge),
+                        CodecSummary = $"{profile.Codec} / {profile.Container}",
+                        EngineBadge = profile.Acceleration == HardwareVendor.CPU ? "CPU软编" : "硬件加速",
+                        EngineColorHex = profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981",
+                        IsUploadedSource = isUploaded
+                    };
+
+                    lock (_tasksLock)
+                    {
+                        _tasks.Add(dto);
+                    }
+                    addedAny = true;
+
+                    _importProgress = ((i + 1) * 100.0) / total;
+                    if (sw.ElapsedMilliseconds >= 120 || i == total - 1)
+                    {
+                        UpdateSummaryText();
+                        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                        sw.Restart();
+                    }
+                }
+
+                if (probeCacheUpdated)
+                {
+                    SaveProbeCache();
                 }
             }
         }
-
-        string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
-        string? targetDir = saveToSource || string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
-
-        foreach (var filePath in filesToAdd)
+        finally
         {
-            var probeInfo = await _ffmpegService.ProbeVideoAsync(filePath, ct);
-            string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir);
-
-            var dto = new TranscodeTaskDto
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                SourcePath = filePath,
-                OutputPath = targetPath,
-                FileName = Path.GetFileName(filePath),
-                FileInfo = probeInfo,
-                Status = ConversionTaskStatus.Ready,
-                TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge),
-                CodecSummary = $"{profile.Codec} / {profile.Container}",
-                EngineBadge = profile.Acceleration == HardwareVendor.CPU ? "CPU软编" : "硬件加速",
-                EngineColorHex = profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981",
-                IsUploadedSource = isUploaded
-            };
-
-            lock (_tasksLock)
-            {
-                _tasks.Add(dto);
-            }
+            _isImporting = false;
+            _importProgress = 0;
+            _importStatusText = string.Empty;
         }
 
-        UpdateSummaryText();
+        if (addedAny)
+        {
+            UpdateSummaryText();
+        }
+
         var snapshot = BuildSnapshot();
         QueueSnapshotReceived?.Invoke(snapshot);
         return snapshot;
     }
 
-    public Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, CancellationToken ct = default)
+    public Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, bool forceRefresh = false, CancellationToken ct = default)
     {
         var existingRoots = _allowedMediaRoots.Where(Directory.Exists).ToList();
         if (existingRoots.Count == 0)
@@ -411,6 +484,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
         if (!IsPathWithinAllowedRoots(currentPath) || !Directory.Exists(currentPath))
         {
             currentPath = existingRoots[0];
+        }
+
+        if (!forceRefresh && _serverBrowseCache.TryGetValue(currentPath, out var cachedListing))
+        {
+            return Task.FromResult(cachedListing);
         }
 
         string? parentPath = Directory.GetParent(currentPath)?.FullName;
@@ -454,13 +532,15 @@ public class LocalTranscodeBackend : ITranscodeBackend
             Debug.WriteLine($"BrowseServerDirectoryAsync error: {ex.Message}");
         }
 
-        return Task.FromResult(new ServerDirectoryListing
+        var listing = new ServerDirectoryListing
         {
             CurrentPath = currentPath,
             ParentPath = parentPath,
             RootPaths = existingRoots,
             Entries = entries
-        });
+        };
+        _serverBrowseCache[currentPath] = listing;
+        return Task.FromResult(listing);
     }
 
     public bool IsPathWithinAllowedRoots(string path)
@@ -512,6 +592,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             settings.SambaServers.Add(server);
         }
         _settingsService.SaveSettings(settings);
+        InvalidateSambaCache(server.Id);
         return Task.FromResult(server);
     }
 
@@ -520,6 +601,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         var settings = _settingsService.LoadSettings();
         settings.SambaServers?.RemoveAll(s => s.Id == serverId);
         _settingsService.SaveSettings(settings);
+        InvalidateSambaCache(serverId);
         return Task.CompletedTask;
     }
 
@@ -530,11 +612,21 @@ public class LocalTranscodeBackend : ITranscodeBackend
         string serverId,
         string? shareName,
         string? relativePath,
+        bool forceRefresh = false,
         CancellationToken ct = default)
     {
         var server = FindSambaServer(serverId)
             ?? throw new KeyNotFoundException($"未找到 ID 为 {serverId} 的 Samba 服务器配置。");
-        return await _sambaService.BrowseDirectoryAsync(server, shareName, relativePath, ct);
+
+        string cacheKey = $"{serverId}|{shareName ?? string.Empty}|{relativePath ?? string.Empty}";
+        if (!forceRefresh && _sambaBrowseCache.TryGetValue(cacheKey, out var cachedListing))
+        {
+            return cachedListing;
+        }
+
+        var listing = await _sambaService.BrowseDirectoryAsync(server, shareName, relativePath, ct);
+        _sambaBrowseCache[cacheKey] = listing;
+        return listing;
     }
 
     public async Task<QueueSnapshotDto> AddSambaPathsAsync(AddSambaPathsRequest request, CancellationToken ct = default)
@@ -542,52 +634,86 @@ public class LocalTranscodeBackend : ITranscodeBackend
         var server = FindSambaServer(request.ServerId)
             ?? throw new KeyNotFoundException($"未找到 ID 为 {request.ServerId} 的 Samba 服务器配置。");
 
-        string shareName = string.IsNullOrWhiteSpace(request.ShareName) ? server.ShareName : request.ShareName;
-        var discovered = await _sambaService.FindVideoFilesAsync(server, shareName, request.Paths, recursive: true, ct);
+        _isImporting = true;
+        _importProgress = 0;
+        _importStatusText = "正在扫描 Samba 共享目录中的视频文件...";
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
 
-        HashSet<string> existingPaths;
-        lock (_tasksLock)
+        bool addedAny = false;
+        try
         {
-            existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
-        }
+            string shareName = string.IsNullOrWhiteSpace(request.ShareName) ? server.ShareName : request.ShareName;
+            var discovered = await _sambaService.FindVideoFilesAsync(server, shareName, request.Paths, recursive: true, ct);
 
-        string ext = request.Profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
-        string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
-            ? null
-            : request.OutputDirectory;
-
-        foreach (var entry in discovered)
-        {
-            if (existingPaths.Contains(entry.FullSambaUri)) continue;
-            existingPaths.Add(entry.FullSambaUri);
-
-            string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir);
-            var dto = new TranscodeTaskDto
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                SourcePath = entry.FullSambaUri,
-                OutputPath = outputPath,
-                FileName = entry.Name,
-                FileInfo = new VideoFileInfo
-                {
-                    FilePath = entry.FullSambaUri,
-                    FileName = entry.Name,
-                    FileSizeBytes = entry.SizeBytes
-                },
-                Status = ConversionTaskStatus.Ready,
-                TargetResolution = FormatResolutionDescription(request.Profile.Resolution, request.Profile.CustomLongEdge),
-                CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container}",
-                EngineBadge = request.Profile.Acceleration == HardwareVendor.CPU ? "SMB · CPU软编" : "SMB · 硬件加速",
-                EngineColorHex = request.Profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981"
-            };
-
+            HashSet<string> existingPaths;
             lock (_tasksLock)
             {
-                _tasks.Add(dto);
+                existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
+            }
+
+            var entriesToAdd = discovered
+                .Where(entry => existingPaths.Add(entry.FullSambaUri))
+                .ToList();
+
+            string ext = request.Profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+            string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
+                ? null
+                : request.OutputDirectory;
+
+            int total = entriesToAdd.Count;
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < total; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var entry = entriesToAdd[i];
+
+                string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir);
+                var dto = new TranscodeTaskDto
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    SourcePath = entry.FullSambaUri,
+                    OutputPath = outputPath,
+                    FileName = entry.Name,
+                    FileInfo = new VideoFileInfo
+                    {
+                        FilePath = entry.FullSambaUri,
+                        FileName = entry.Name,
+                        FileSizeBytes = entry.SizeBytes
+                    },
+                    Status = ConversionTaskStatus.Ready,
+                    TargetResolution = FormatResolutionDescription(request.Profile.Resolution, request.Profile.CustomLongEdge),
+                    CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container}",
+                    EngineBadge = request.Profile.Acceleration == HardwareVendor.CPU ? "SMB · CPU软编" : "SMB · 硬件加速",
+                    EngineColorHex = request.Profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981"
+                };
+
+                lock (_tasksLock)
+                {
+                    _tasks.Add(dto);
+                }
+                addedAny = true;
+
+                _importProgress = ((i + 1) * 100.0) / total;
+                _importStatusText = $"正在添加 Samba 视频 ({i + 1}/{total}): {entry.Name}";
+                if (sw.ElapsedMilliseconds >= 120 || i == total - 1)
+                {
+                    UpdateSummaryText();
+                    QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                    sw.Restart();
+                }
             }
         }
+        finally
+        {
+            _isImporting = false;
+            _importProgress = 0;
+            _importStatusText = string.Empty;
+        }
 
-        UpdateSummaryText();
+        if (addedAny)
+        {
+            UpdateSummaryText();
+        }
         var snapshot = BuildSnapshot();
         QueueSnapshotReceived?.Invoke(snapshot);
         return snapshot;
@@ -797,6 +923,17 @@ public class LocalTranscodeBackend : ITranscodeBackend
                             proc => _activeProcesses[task.Id] = proc,
                             fallbackCts.Token);
                     }
+
+                    long outputBytes = 0;
+                    try
+                    {
+                        if (File.Exists(effectiveOutput))
+                        {
+                            outputBytes = new FileInfo(effectiveOutput).Length;
+                        }
+                    }
+                    catch { }
+                    task.OutputSizeBytes = outputBytes;
 
                     if (isSambaOutput)
                     {
@@ -1191,6 +1328,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 GlobalProgress = _globalProgress,
                 GlobalSpeed = _globalSpeed,
                 StatusSummary = _statusSummary,
+                IsImporting = _isImporting,
+                ImportProgress = _importProgress,
+                ImportStatusText = _importStatusText,
                 Tasks = _tasks.Select(CloneTask).ToList()
             };
         }
@@ -1213,6 +1353,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         OutputPath = t.OutputPath,
         FileName = t.FileName,
         FileInfo = t.FileInfo,
+        OutputSizeBytes = t.OutputSizeBytes,
         Status = t.Status,
         Progress = t.Progress,
         Fps = t.Fps,
@@ -1257,4 +1398,108 @@ public class LocalTranscodeBackend : ITranscodeBackend
         ResolutionPreset.Custom => $"最长边 {custom}px",
         _ => "保持原始"
     };
+
+    private void InvalidateSambaCache(string serverId)
+    {
+        foreach (var key in _sambaBrowseCache.Keys.ToList())
+        {
+            if (key.StartsWith(serverId + "|", StringComparison.OrdinalIgnoreCase))
+            {
+                _sambaBrowseCache.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private async Task<(VideoFileInfo Info, bool FromCache)> ProbeWithCacheAsync(string filePath, CancellationToken ct)
+    {
+        string key = BuildLocalProbeCacheKey(filePath);
+        if (_probeCache.TryGetValue(key, out var cached))
+        {
+            return (CloneVideoFileInfo(cached, filePath), true);
+        }
+
+        var probed = await _ffmpegService.ProbeVideoAsync(filePath, ct);
+        if (_probeCache.Count > 5000)
+        {
+            _probeCache.Clear();
+        }
+        _probeCache[key] = CloneVideoFileInfo(probed, filePath);
+        return (probed, false);
+    }
+
+    private static string BuildLocalProbeCacheKey(string filePath)
+    {
+        try
+        {
+            var fi = new FileInfo(filePath);
+            if (fi.Exists)
+            {
+                return $"{Path.GetFullPath(filePath)}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+            }
+        }
+        catch { }
+        return filePath;
+    }
+
+    private static VideoFileInfo CloneVideoFileInfo(VideoFileInfo src, string filePath) => new()
+    {
+        FilePath = filePath,
+        FileName = Path.GetFileName(filePath),
+        FileSizeBytes = src.FileSizeBytes,
+        Duration = src.Duration,
+        Width = src.Width,
+        Height = src.Height,
+        VideoCodec = src.VideoCodec,
+        AudioCodec = src.AudioCodec,
+        FrameRate = src.FrameRate
+    };
+
+    private static string GetCacheDirectory()
+    {
+        string? envDir = Environment.GetEnvironmentVariable("VIDEOCONVERTER_DATA_DIR")
+            ?? Environment.GetEnvironmentVariable("VIDEOCONVERTER_CONFIG_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            return envDir;
+        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VideoConverter");
+    }
+
+    private void LoadProbeCache()
+    {
+        lock (_probeCacheIoLock)
+        {
+            try
+            {
+                if (!File.Exists(_probeCachePath)) return;
+                string json = File.ReadAllText(_probeCachePath);
+                var data = JsonSerializer.Deserialize<Dictionary<string, VideoFileInfo>>(json);
+                if (data == null) return;
+                foreach (var kv in data)
+                {
+                    _probeCache[kv.Key] = kv.Value;
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void SaveProbeCache()
+    {
+        lock (_probeCacheIoLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_probeCachePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var snapshot = _probeCache.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                string json = JsonSerializer.Serialize(snapshot);
+                File.WriteAllText(_probeCachePath, json);
+            }
+            catch { }
+        }
+    }
 }
