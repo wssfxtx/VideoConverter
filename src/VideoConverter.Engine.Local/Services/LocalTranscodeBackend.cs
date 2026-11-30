@@ -1253,6 +1253,16 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
     public Task CancelTaskAsync(string taskId, CancellationToken ct = default)
     {
+        if (CancelTaskCore(taskId))
+        {
+            UpdateSummaryText();
+            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        }
+        return Task.CompletedTask;
+    }
+
+    private bool CancelTaskCore(string taskId)
+    {
         var task = FindTask(taskId);
         if (task != null && (task.Status == ConversionTaskStatus.Processing || task.Status == ConversionTaskStatus.Paused))
         {
@@ -1265,11 +1275,10 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 cts.Cancel();
             }
             task.Status = ConversionTaskStatus.Cancelled;
-            UpdateSummaryText();
             NotifyTaskUpdated(task);
-            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+            return true;
         }
-        return Task.CompletedTask;
+        return false;
     }
 
     public async Task PauseAllAsync(CancellationToken ct = default)
@@ -1323,6 +1332,36 @@ public class LocalTranscodeBackend : ITranscodeBackend
         }
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
+    }
+
+    public Task<QueueSnapshotDto> RemoveTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
+    {
+        if (taskIds == null || taskIds.Count == 0)
+        {
+            return Task.FromResult(BuildSnapshot());
+        }
+
+        foreach (var id in taskIds)
+        {
+            CancelTaskCore(id);
+        }
+
+        var idSet = new HashSet<string>(taskIds, StringComparer.Ordinal);
+        int removed;
+        lock (_tasksLock)
+        {
+            removed = _tasks.RemoveAll(t => idSet.Contains(t.Id));
+        }
+
+        if (removed > 0)
+        {
+            WriteLog("INFO", "Queue", $"已批量删除所选的 {removed} 个任务");
+        }
+
+        UpdateSummaryText();
+        var snapshot = BuildSnapshot();
+        QueueSnapshotReceived?.Invoke(snapshot);
+        return Task.FromResult(snapshot);
     }
 
     public Task ClearCompletedAsync(CancellationToken ct = default)

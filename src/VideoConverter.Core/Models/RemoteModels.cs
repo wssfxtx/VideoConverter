@@ -125,6 +125,11 @@ public class ReorderTasksRequest
     public List<string> TaskIds { get; set; } = new();
 }
 
+public class RemoveTasksRequest
+{
+    public List<string> TaskIds { get; set; } = new();
+}
+
 public class AddPathsRequest
 {
     public List<string> Paths { get; set; } = new();

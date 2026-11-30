@@ -19,6 +19,7 @@ namespace VideoConverter.Models;
 [JsonSerializable(typeof(StartQueueRequest))]
 [JsonSerializable(typeof(SetConcurrencyRequest))]
 [JsonSerializable(typeof(ReorderTasksRequest))]
+[JsonSerializable(typeof(RemoveTasksRequest))]
 [JsonSerializable(typeof(AddPathsRequest))]
 [JsonSerializable(typeof(SetFFmpegPathRequest))]
 [JsonSerializable(typeof(LogEntryDto))]

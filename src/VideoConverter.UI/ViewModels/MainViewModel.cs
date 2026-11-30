@@ -158,6 +158,54 @@ public partial class MainViewModel : ViewModelBase
     private ObservableCollection<TaskItemViewModel> _tasks = new();
 
     [ObservableProperty]
+    private bool _isAllTasksSelected;
+
+    public int SelectedTaskCount => Tasks.Count(t => t.IsSelected);
+    public bool HasSelectedTasks => Tasks.Any(t => t.IsSelected);
+    public string SelectedTaskSummary => SelectedTaskCount > 0
+        ? $"已选 {SelectedTaskCount} / {Tasks.Count} 项"
+        : $"共 {Tasks.Count} 项任务";
+    public string RemoveSelectedButtonText => SelectedTaskCount > 0
+        ? $"删除所选 ({SelectedTaskCount})"
+        : "删除所选";
+
+    partial void OnIsAllTasksSelectedChanged(bool value)
+    {
+        if (_isSyncingSelectAll) return;
+        ApplySelectAllState(
+            Tasks,
+            static _ => true,
+            static (t, v) => t.IsSelected = v,
+            value,
+            SyncTaskSelectionState);
+    }
+
+    private void SyncTaskSelectionState()
+    {
+        _isSyncingSelectAll = true;
+        try
+        {
+            IsAllTasksSelected = Tasks.Count > 0 && Tasks.All(t => t.IsSelected);
+            OnPropertyChanged(nameof(SelectedTaskCount));
+            OnPropertyChanged(nameof(HasSelectedTasks));
+            OnPropertyChanged(nameof(SelectedTaskSummary));
+            OnPropertyChanged(nameof(RemoveSelectedButtonText));
+        }
+        finally
+        {
+            _isSyncingSelectAll = false;
+        }
+    }
+
+    private void OnTaskPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!_isSyncingSelectAll && string.Equals(e.PropertyName, nameof(TaskItemViewModel.IsSelected), StringComparison.Ordinal))
+        {
+            SyncTaskSelectionState();
+        }
+    }
+
+    [ObservableProperty]
     private string _sortColumn = string.Empty;
 
     [ObservableProperty]
@@ -664,6 +712,7 @@ public partial class MainViewModel : ViewModelBase
             if (!incomingIds.Contains(Tasks[i].Id))
             {
                 Tasks[i].RemoveRequested -= OnTaskRemoveRequested;
+                Tasks[i].PropertyChanged -= OnTaskPropertyChanged;
                 Tasks.RemoveAt(i);
             }
         }
@@ -689,6 +738,7 @@ public partial class MainViewModel : ViewModelBase
                     IsDarkTheme = IsDarkTheme
                 };
                 vm.RemoveRequested += OnTaskRemoveRequested;
+                vm.PropertyChanged += OnTaskPropertyChanged;
                 if (targetIdx < Tasks.Count)
                 {
                     Tasks.Insert(targetIdx, vm);
@@ -702,6 +752,7 @@ public partial class MainViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(HasProcessedTasks));
+        SyncTaskSelectionState();
         NotifyTotalSizesChanged();
     }
 
@@ -1705,10 +1756,42 @@ public partial class MainViewModel : ViewModelBase
     private void OnTaskRemoveRequested(TaskItemViewModel task)
     {
         task.RemoveRequested -= OnTaskRemoveRequested;
+        task.PropertyChanged -= OnTaskPropertyChanged;
         Tasks.Remove(task);
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(HasProcessedTasks));
+        SyncTaskSelectionState();
         NotifyTotalSizesChanged();
+    }
+
+    [RelayCommand]
+    public void InvertTaskSelection()
+    {
+        if (Tasks.Count == 0) return;
+
+        _isSyncingSelectAll = true;
+        try
+        {
+            foreach (var task in Tasks)
+            {
+                task.IsSelected = !task.IsSelected;
+            }
+        }
+        finally
+        {
+            _isSyncingSelectAll = false;
+        }
+        SyncTaskSelectionState();
+    }
+
+    [RelayCommand]
+    public async Task RemoveSelectedTasksAsync()
+    {
+        var selectedIds = Tasks.Where(t => t.IsSelected).Select(t => t.Id).ToList();
+        if (selectedIds.Count == 0) return;
+
+        var snapshot = await _backend.RemoveTasksAsync(selectedIds);
+        ApplyQueueSnapshot(snapshot);
     }
 
     [RelayCommand]

@@ -1595,4 +1595,72 @@ public class ServiceTests
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task TaskList_MultiSelect_SelectAll_InvertSelection_And_RemoveSelected_Work()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_msel_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var files = new[] { "a.mp4", "b.mp4", "c.mp4" }
+            .Select(n => Path.Combine(dir, n))
+            .ToArray();
+        foreach (var f in files) File.WriteAllBytes(f, new byte[512]);
+        string settingsPath = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var settingsService = new AppSettingsService(settingsPath);
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: settingsService);
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), settingsService, autoInitialize: false);
+            await vm.InitializeAsync();
+            await vm.AddVideoFilesAsync(files);
+
+            Assert.Equal(3, vm.Tasks.Count);
+            Assert.False(vm.HasSelectedTasks);
+            Assert.False(vm.IsAllTasksSelected);
+
+            // Multi-select item 0 & 2
+            vm.Tasks[0].IsSelected = true;
+            vm.Tasks[2].IsSelected = true;
+            Assert.Equal(2, vm.SelectedTaskCount);
+            Assert.True(vm.HasSelectedTasks);
+            Assert.False(vm.IsAllTasksSelected);
+            Assert.Equal("删除所选 (2)", vm.RemoveSelectedButtonText);
+
+            // Invert selection -> only item 1 selected
+            vm.InvertTaskSelection();
+            Assert.False(vm.Tasks[0].IsSelected);
+            Assert.True(vm.Tasks[1].IsSelected);
+            Assert.False(vm.Tasks[2].IsSelected);
+            Assert.Equal(1, vm.SelectedTaskCount);
+
+            // Select All -> all 3 selected, then Invert -> 0 selected
+            vm.IsAllTasksSelected = true;
+            Assert.True(vm.Tasks.All(t => t.IsSelected));
+            Assert.Equal(3, vm.SelectedTaskCount);
+            vm.InvertTaskSelection();
+            Assert.False(vm.HasSelectedTasks);
+            Assert.False(vm.IsAllTasksSelected);
+
+            // Select item 0 and 1, then remove selected
+            vm.Tasks[0].IsSelected = true;
+            vm.Tasks[1].IsSelected = true;
+            await vm.RemoveSelectedTasksAsync();
+
+            Assert.Single(vm.Tasks);
+            Assert.Equal("c.mp4", vm.Tasks[0].FileName);
+            Assert.False(vm.HasSelectedTasks);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

@@ -345,6 +345,14 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     public async Task RemoveTaskAsync(string taskId, CancellationToken ct = default)
         => await _http.DeleteAsync($"api/tasks/{Uri.EscapeDataString(taskId)}", ct);
 
+    public async Task<QueueSnapshotDto> RemoveTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
+    {
+        var req = new RemoveTasksRequest { TaskIds = taskIds.ToList() };
+        var resp = await _http.PostAsJsonAsync("api/queue/remove-selected", req, VideoConverterJsonContext.Default.RemoveTasksRequest, ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
+    }
+
     public async Task ClearCompletedAsync(CancellationToken ct = default)
         => await _http.PostAsync("api/queue/clear-completed", null, ct);
 

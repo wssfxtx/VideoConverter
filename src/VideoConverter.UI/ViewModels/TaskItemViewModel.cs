@@ -26,6 +26,9 @@ public partial class TaskItemViewModel : ObservableObject
     private ConversionTaskStatus _status = ConversionTaskStatus.Ready;
 
     [ObservableProperty]
+    private bool _isSelected;
+
+    [ObservableProperty]
     private double _progress;
 
     [ObservableProperty]

@@ -57,6 +57,7 @@ public interface ITranscodeBackend
     Task ResumeAllAsync(CancellationToken ct = default);
     Task CancelAllAsync(CancellationToken ct = default);
     Task RemoveTaskAsync(string taskId, CancellationToken ct = default);
+    Task<QueueSnapshotDto> RemoveTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default);
     Task ClearCompletedAsync(CancellationToken ct = default);
     Task ClearAllAsync(CancellationToken ct = default);
     Task CancelImportAsync(CancellationToken ct = default);

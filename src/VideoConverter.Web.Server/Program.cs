@@ -333,6 +333,9 @@ app.MapDelete("/api/tasks/{id}", async (string id, ITranscodeBackend backend, Ca
     return Results.Ok();
 });
 
+app.MapPost("/api/queue/remove-selected", async (RemoveTasksRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.RemoveTasksAsync(req.TaskIds, ct)));
+
 app.MapGet("/api/tasks/{id}/download", async (string id, LocalTranscodeBackend backend, CancellationToken ct) =>
 {
     var opened = await backend.OpenOutputDownloadAsync(id, ct);
