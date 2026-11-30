@@ -70,7 +70,8 @@ builder.Services.AddSingleton<LocalTranscodeBackend>(sp =>
         sp.GetRequiredService<IFFmpegUpdateService>(),
         capabilities,
         sambaService: sp.GetRequiredService<ISambaService>(),
-        settingsService: sp.GetRequiredService<IAppSettingsService>());
+        settingsService: sp.GetRequiredService<IAppSettingsService>(),
+        enableQueuePersistence: true);
 });
 builder.Services.AddSingleton<ITranscodeBackend>(sp => sp.GetRequiredService<LocalTranscodeBackend>());
 builder.Services.AddHostedService<TranscodeHubBroadcaster>();
@@ -194,7 +195,13 @@ app.MapPut("/api/settings", (AppSettings settings, IAppSettingsService settingsS
 });
 
 app.MapGet("/api/queue", async (ITranscodeBackend backend, CancellationToken ct) =>
-    Results.Ok(await backend.GetQueueSnapshotAsync(ct)));
+{
+    if (backend is LocalTranscodeBackend localBackend)
+    {
+        return Results.Bytes(localBackend.GetCachedQueueSnapshotUtf8(), "application/json; charset=utf-8");
+    }
+    return Results.Ok(await backend.GetQueueSnapshotAsync(ct));
+});
 
 app.MapGet("/api/browse", async (string? path, bool? refresh, ITranscodeBackend backend, CancellationToken ct) =>
     Results.Ok(await backend.BrowseServerDirectoryAsync(path, refresh ?? false, ct)));
@@ -290,6 +297,9 @@ app.MapPost("/api/queue/cancel-import", async (ITranscodeBackend backend, Cancel
     return Results.Ok();
 });
 
+app.MapPost("/api/queue/concurrency", async (SetConcurrencyRequest req, ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.SetMaxConcurrentTasksAsync(req.MaxConcurrentTasks, ct)));
+
 app.MapPost("/api/queue/reorder", async (ReorderTasksRequest req, ITranscodeBackend backend, CancellationToken ct) =>
     Results.Ok(await backend.ReorderTasksAsync(req.TaskIds, ct)));
 
@@ -371,6 +381,28 @@ app.MapPost("/api/samba/queue", async (AddSambaPathsRequest req, ITranscodeBacke
     {
         return Results.Ok(await backend.GetQueueSnapshotAsync(CancellationToken.None));
     }
+});
+
+// ================= RUNTIME LOGS ENDPOINTS =================
+app.MapGet("/api/logs", async (ITranscodeBackend backend, CancellationToken ct) =>
+    Results.Ok(await backend.GetLogsAsync(ct)));
+
+app.MapPost("/api/logs/clear", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    await backend.ClearLogsAsync(ct);
+    return Results.Ok();
+});
+
+app.MapGet("/api/logs/download", async (ITranscodeBackend backend, CancellationToken ct) =>
+{
+    var logs = await backend.GetLogsAsync(ct);
+    var sb = new System.Text.StringBuilder();
+    foreach (var log in logs)
+    {
+        sb.AppendLine($"[{log.Timestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss}] [{log.Level}] [{log.Category}] {log.Message}");
+    }
+    var bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+    return Results.File(bytes, "text/plain; charset=utf-8", $"videoconverter-logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
 });
 
 app.MapHub<TranscodeHub>("/hubs/transcode");

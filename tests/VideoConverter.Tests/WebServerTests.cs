@@ -126,4 +126,17 @@ public class WebServerTests : IClassFixture<WebApplicationFactory<Program>>
             await _client.DeleteAsync($"/api/samba/servers/{server2.Id}");
         }
     }
+
+    [Fact]
+    public async Task WebServer_LogsEndpoints_ReturnAndDownloadLogs()
+    {
+        var logs = await _client.GetFromJsonAsync<List<LogEntryDto>>("/api/logs");
+        Assert.NotNull(logs);
+        Assert.NotEmpty(logs!);
+
+        var dlResp = await _client.GetAsync("/api/logs/download");
+        dlResp.EnsureSuccessStatusCode();
+        string body = await dlResp.Content.ReadAsStringAsync();
+        Assert.Contains("[", body);
+    }
 }

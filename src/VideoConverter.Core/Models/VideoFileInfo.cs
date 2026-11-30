@@ -13,6 +13,30 @@ public class VideoFileInfo
     public string VideoCodec { get; set; } = string.Empty;
     public string AudioCodec { get; set; } = string.Empty;
     public double FrameRate { get; set; }
+    public int BitrateKbps { get; set; }
+
+    public int EffectiveBitrateKbps
+    {
+        get
+        {
+            if (BitrateKbps > 0) return BitrateKbps;
+            if (FileSizeBytes > 0 && Duration.TotalSeconds > 0.1)
+            {
+                return (int)Math.Round(FileSizeBytes * 8.0 / Duration.TotalSeconds / 1000.0);
+            }
+            return 0;
+        }
+    }
+
+    public string BitrateFormatted
+    {
+        get
+        {
+            int kbps = EffectiveBitrateKbps;
+            if (kbps <= 0) return "--";
+            return kbps >= 1000 ? $"{kbps / 1000.0:F1} Mbps" : $"{kbps} kbps";
+        }
+    }
 
     public string ResolutionText => (Width > 0 && Height > 0) ? $"{Width} × {Height}" : "未知";
 

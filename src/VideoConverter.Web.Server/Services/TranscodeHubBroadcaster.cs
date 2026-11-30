@@ -25,6 +25,7 @@ public sealed class TranscodeHubBroadcaster : IHostedService
         _backend.QueueSnapshotReceived += OnQueueSnapshot;
         _backend.TaskUpdated += OnTaskUpdated;
         _backend.EngineStatusUpdated += OnEngineStatusUpdated;
+        _backend.LogAdded += OnLogAdded;
 
         // Trigger OS-aware FFmpeg detection / auto-download at server startup
         _ = _backend.AutoDetectFFmpegAsync(CancellationToken.None);
@@ -36,6 +37,7 @@ public sealed class TranscodeHubBroadcaster : IHostedService
         _backend.QueueSnapshotReceived -= OnQueueSnapshot;
         _backend.TaskUpdated -= OnTaskUpdated;
         _backend.EngineStatusUpdated -= OnEngineStatusUpdated;
+        _backend.LogAdded -= OnLogAdded;
         return Task.CompletedTask;
     }
 
@@ -52,5 +54,10 @@ public sealed class TranscodeHubBroadcaster : IHostedService
     private void OnEngineStatusUpdated(EngineStatusDto status)
     {
         _ = _hubContext.Clients.All.SendAsync("EngineStatusUpdated", status);
+    }
+
+    private void OnLogAdded(LogEntryDto entry)
+    {
+        _ = _hubContext.Clients.All.SendAsync("LogAdded", entry);
     }
 }

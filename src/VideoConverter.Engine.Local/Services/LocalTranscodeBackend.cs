@@ -32,10 +32,20 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private readonly ConcurrentDictionary<string, VideoFileInfo> _probeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _probeCachePath;
     private readonly object _probeCacheIoLock = new();
+    private readonly string _queueStatePath;
+    private readonly object _queuePersistIoLock = new();
+    private readonly bool _enableQueuePersistence;
+    private byte[]? _cachedQueueSnapshotBytes;
+    private long _lastQueuePersistTicks;
+    private readonly string _logDir;
+    private readonly object _logLock = new();
+    private readonly List<LogEntryDto> _logs = new();
 
     private CancellationTokenSource? _queueCts;
     private CancellationTokenSource? _importCts;
     private readonly object _importLock = new();
+    private readonly SemaphoreSlim _workerSignal = new(0);
+    private int _maxConcurrentTasks = 1;
     private bool _isRunning;
     private bool _isAllPaused;
     private double _globalProgress;
@@ -46,12 +56,17 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private bool _isImporting;
     private double _importProgress;
     private string _importStatusText = string.Empty;
+    private DateTimeOffset? _batchStartedAt;
+    private DateTimeOffset? _batchCompletedAt;
+    private double _batchElapsedSeconds;
+    private Stopwatch? _batchSw;
 
     public PlatformCapabilities Capabilities { get; }
 
     public event Action<QueueSnapshotDto>? QueueSnapshotReceived;
     public event Action<TranscodeTaskDto>? TaskUpdated;
     public event Action<EngineStatusDto>? EngineStatusUpdated;
+    public event Action<LogEntryDto>? LogAdded;
 
     public LocalTranscodeBackend(
         IHardwareDetectionService hardwareService,
@@ -62,7 +77,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
         PlatformCapabilities? capabilities = null,
         IEnumerable<string>? allowedMediaRoots = null,
         ISambaService? sambaService = null,
-        IAppSettingsService? settingsService = null)
+        IAppSettingsService? settingsService = null,
+        bool enableQueuePersistence = false,
+        string? cacheDirectoryOverride = null)
     {
         _hardwareService = hardwareService;
         _ffmpegService = ffmpegService;
@@ -71,6 +88,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _updateService = updateService;
         _sambaService = sambaService ?? new SambaService(fileDiscoveryService);
         _settingsService = settingsService ?? new AppSettingsService();
+        _enableQueuePersistence = enableQueuePersistence;
+        _maxConcurrentTasks = Math.Clamp(_settingsService.LoadSettings().MaxConcurrentTasks, 1, 8);
 
         Capabilities = capabilities ?? new PlatformCapabilities
         {
@@ -92,8 +111,16 @@ public class LocalTranscodeBackend : ITranscodeBackend
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        _probeCachePath = Path.Combine(GetCacheDirectory(), "probe_cache.json");
+        string cacheDir = string.IsNullOrWhiteSpace(cacheDirectoryOverride) ? GetCacheDirectory() : cacheDirectoryOverride;
+        _probeCachePath = Path.Combine(cacheDir, "probe_cache.json");
+        _queueStatePath = Path.Combine(cacheDir, "queue_state.json");
+        _logDir = Path.Combine(cacheDir, "logs");
         LoadProbeCache();
+        if (_enableQueuePersistence)
+        {
+            LoadQueueState();
+        }
+        WriteLog("INFO", "System", "转码引擎后台服务已初始化");
     }
 
     private static IEnumerable<string> GetDefaultMediaRoots()
@@ -162,6 +189,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _engineStatus.RecommendedVendor = hw.RecommendedVendor;
         _engineStatus.HardwareStatusSummary = hw.StatusSummary;
         NotifyEngineStatus();
+        WriteLog("INFO", "Engine", $"环境检测完成: FFmpeg={_engineStatus.FfmpegVersion} ({_engineStatus.FfmpegLocation}) | {hw.StatusSummary}");
 
         if (_engineStatus.IsFFmpegAvailable)
         {
@@ -456,6 +484,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         _tasks.Add(dto);
                     }
                     addedAny = true;
+                    SignalWorkerDispatcher();
 
                     _importProgress = ((i + 1) * 100.0) / total;
                     if (sw.ElapsedMilliseconds >= 120 || i == total - 1)
@@ -486,10 +515,12 @@ public class LocalTranscodeBackend : ITranscodeBackend
         if (addedAny)
         {
             UpdateSummaryText();
+            WriteLog("INFO", "Import", $"导入完成 | {_statusSummary}");
         }
         if (cancelled)
         {
             _statusSummary = addedAny ? $"{_statusSummary} (已取消剩余导入)" : "已取消文件导入";
+            WriteLog("WARN", "Import", _statusSummary);
         }
 
         var snapshot = BuildSnapshot();
@@ -803,7 +834,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
             }
         }
 
-        List<TranscodeTaskDto> pendingTasks;
+        if (request.MaxConcurrentTasks.HasValue)
+        {
+            int clamped = Math.Clamp(request.MaxConcurrentTasks.Value, 1, 8);
+            Volatile.Write(ref _maxConcurrentTasks, clamped);
+        }
+
+        int eligibleCount = 0;
         lock (_tasksLock)
         {
             if (request.TaskOrderIds is { Count: > 0 })
@@ -811,256 +848,362 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 ApplyTaskOrderLocked(request.TaskOrderIds);
             }
 
-            pendingTasks = _tasks.Where(t =>
-                t.Status == ConversionTaskStatus.Ready ||
-                t.Status == ConversionTaskStatus.Failed ||
-                t.Status == ConversionTaskStatus.Cancelled).ToList();
+            foreach (var t in _tasks)
+            {
+                if (t.Status == ConversionTaskStatus.Failed || t.Status == ConversionTaskStatus.Cancelled)
+                {
+                    t.Status = ConversionTaskStatus.Ready;
+                    t.Progress = 0;
+                    t.Speed = "0.0x";
+                    t.Fps = 0;
+                    t.Eta = "--:--";
+                    t.ErrorMessage = string.Empty;
+                }
+                if (t.Status == ConversionTaskStatus.Ready)
+                {
+                    eligibleCount++;
+                }
+            }
         }
 
-        if (pendingTasks.Count == 0) return;
+        if (eligibleCount == 0) return;
+
+        while (_workerSignal.CurrentCount > 0)
+        {
+            _workerSignal.Wait(0);
+        }
 
         _isRunning = true;
         _isAllPaused = false;
+        _batchStartedAt = DateTimeOffset.Now;
+        _batchCompletedAt = null;
+        _batchElapsedSeconds = 0;
+        _batchSw = Stopwatch.StartNew();
         _queueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        WriteLog("INFO", "Queue", $"开始批量转码: 共 {eligibleCount} 个待处理任务 | 同时处理数: {Volatile.Read(ref _maxConcurrentTasks)}");
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
 
+        var activeWorkers = new List<Task>();
         try
         {
-            foreach (var task in pendingTasks)
+            while (!_queueCts.IsCancellationRequested)
             {
-                if (_queueCts.IsCancellationRequested) break;
+                activeWorkers.RemoveAll(t => t.IsCompleted);
 
-                var profile = request.Profile;
-                string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
-                string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
-                    ? null
-                    : request.OutputDirectory;
-
-                task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
-                task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
-                task.CodecSummary = $"{profile.Codec} / {profile.Container}";
-
-                var hwSnapshot = DetectHardwareWithCurrentFFmpeg();
-                HardwareVendor activeVendor = profile.Acceleration;
-                string? activeDeviceId = profile.HardwareDeviceId;
-                if (activeVendor == HardwareVendor.Auto)
+                int limit = Volatile.Read(ref _maxConcurrentTasks);
+                while (activeWorkers.Count < limit && !_queueCts.IsCancellationRequested)
                 {
-                    activeVendor = hwSnapshot.RecommendedVendor;
-                    activeDeviceId = hwSnapshot.RecommendedDeviceId;
+                    var nextTask = TryClaimNextReadyTask();
+                    if (nextTask == null) break;
+                    activeWorkers.Add(ProcessSingleTaskAsync(nextTask, request, _queueCts.Token));
                 }
 
-                var effectiveProfile = new ConversionProfile
+                if (activeWorkers.Count == 0)
                 {
-                    Codec = profile.Codec,
-                    Container = profile.Container,
-                    Resolution = profile.Resolution,
-                    CustomLongEdge = profile.CustomLongEdge,
-                    Acceleration = activeVendor,
-                    HardwareDeviceId = activeDeviceId,
-                    Quality = profile.Quality,
-                    Preset = profile.Preset,
-                    CopyAudio = profile.CopyAudio,
-                    OutputDirectory = profile.OutputDirectory,
-                    OverwriteExisting = profile.OverwriteExisting
-                };
-
-                if (activeVendor != HardwareVendor.CPU)
-                {
-                    string devBadge = string.IsNullOrWhiteSpace(activeDeviceId)
-                        ? activeVendor.ToString()
-                        : $"{activeVendor} ({Path.GetFileName(activeDeviceId)})";
-                    task.EngineBadge = $"{devBadge} 硬解+硬编";
-                    task.EngineColorHex = "#10B981";
-                }
-                else
-                {
-                    task.EngineBadge = "CPU多核软编";
-                    task.EngineColorHex = "#64748B";
+                    break;
                 }
 
-                task.Status = ConversionTaskStatus.Processing;
-                task.ErrorMessage = string.Empty;
-                var taskCts = CancellationTokenSource.CreateLinkedTokenSource(_queueCts.Token);
-                _taskCtsMap[task.Id] = taskCts;
-                NotifyTaskUpdated(task);
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(_queueCts.Token);
+                var signalWait = _workerSignal.WaitAsync(waitCts.Token);
+                var anyWorker = Task.WhenAny(activeWorkers);
+                await Task.WhenAny(anyWorker, signalWait).ConfigureAwait(false);
+                waitCts.Cancel();
+                _ = signalWait.ContinueWith(static _ => { }, TaskContinuationOptions.ExecuteSynchronously);
+            }
 
-                string? stagingDir = null;
-                string effectiveInput = task.SourcePath;
-                string effectiveOutput = task.OutputPath;
-                bool isSambaSource = SambaService.TryParseSambaUri(task.SourcePath, out var srcServerId, out var srcShare, out var srcRel);
-                bool isSambaOutput = SambaService.TryParseSambaUri(task.OutputPath, out var outServerId, out var outShare, out var outRel);
-
+            if (activeWorkers.Count > 0)
+            {
                 try
                 {
-                    if (isSambaSource)
-                    {
-                        var srcServer = FindSambaServer(srcServerId)
-                            ?? throw new InvalidOperationException($"找不到源 Samba 服务器配置 ({srcServerId})");
-
-                        stagingDir = Path.Combine(Path.GetTempPath(), "VideoConverterSamba", task.Id);
-                        Directory.CreateDirectory(stagingDir);
-
-                        effectiveInput = Path.Combine(stagingDir, Path.GetFileName(srcRel));
-                        task.EngineBadge = "SMB 拉取源视频...";
-                        NotifyTaskUpdated(task);
-
-                        await _sambaService.DownloadFileAsync(
-                            srcServer,
-                            srcShare,
-                            srcRel,
-                            effectiveInput,
-                            new Progress<double>(pct =>
-                            {
-                                task.Progress = Math.Clamp(pct * 0.05, 0, 5.0);
-                                NotifyTaskUpdated(task);
-                            }),
-                            taskCts.Token);
-
-                        task.FileInfo = await _ffmpegService.ProbeVideoAsync(effectiveInput, taskCts.Token);
-
-                        if (isSambaOutput)
-                        {
-                            effectiveOutput = Path.Combine(stagingDir, Path.GetFileName(outRel));
-                        }
-
-                        task.EngineBadge = activeVendor != HardwareVendor.CPU
-                            ? $"{activeVendor} 硬解+硬编"
-                            : "CPU多核软编";
-                        NotifyTaskUpdated(task);
-                    }
-
-                    var progress = new Progress<TranscodeProgress>(p =>
-                    {
-                        ApplyProgressToDto(task, p);
-                        _globalSpeed = task.Speed;
-                        RecalculateGlobalProgress();
-                        NotifyTaskUpdated(task);
-                    });
-
-                    bool hardwareFailed = false;
-
-                    try
-                    {
-                        await _ffmpegService.TranscodeAsync(
-                            effectiveInput,
-                            effectiveOutput,
-                            effectiveProfile,
-                            task.FileInfo,
-                            activeVendor,
-                            progress,
-                            proc => _activeProcesses[task.Id] = proc,
-                            taskCts.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        if (activeVendor != HardwareVendor.CPU && !_queueCts.IsCancellationRequested)
-                        {
-                            hardwareFailed = true;
-                        }
-                        else
-                        {
-                            throw new InvalidOperationException(ex.Message, ex);
-                        }
-                    }
-
-                    if (hardwareFailed && !_queueCts.IsCancellationRequested)
-                    {
-                        _statusSummary = $"硬件加速 ({activeVendor}) 不可用，已自动回退到 CPU 软编重试...";
-                        task.Status = ConversionTaskStatus.Processing;
-                        task.Progress = 0;
-                        task.EngineBadge = "显卡不兼容已切CPU软编";
-                        task.EngineColorHex = "#D97706";
-                        task.ErrorMessage = string.Empty;
-                        NotifyTaskUpdated(task);
-
-                        var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(_queueCts.Token);
-                        _taskCtsMap[task.Id] = fallbackCts;
-
-                        await _ffmpegService.TranscodeAsync(
-                            effectiveInput,
-                            effectiveOutput,
-                            effectiveProfile,
-                            task.FileInfo,
-                            HardwareVendor.CPU,
-                            progress,
-                            proc => _activeProcesses[task.Id] = proc,
-                            fallbackCts.Token);
-                    }
-
-                    long outputBytes = 0;
-                    try
-                    {
-                        if (File.Exists(effectiveOutput))
-                        {
-                            outputBytes = new FileInfo(effectiveOutput).Length;
-                        }
-                    }
-                    catch { }
-                    task.OutputSizeBytes = outputBytes;
-
-                    if (isSambaOutput)
-                    {
-                        var outServer = FindSambaServer(outServerId)
-                            ?? throw new InvalidOperationException($"找不到目标 Samba 服务器配置 ({outServerId})");
-
-                        task.EngineBadge = "SMB 回传结果...";
-                        NotifyTaskUpdated(task);
-
-                        string finalRemoteRel = await ResolveUniqueRemoteSambaOutputAsync(outServer, outShare, outRel, taskCts.Token);
-                        task.OutputPath = SambaService.BuildSambaUri(outServerId, outShare, finalRemoteRel);
-
-                        await _sambaService.UploadFileAsync(outServer, outShare, finalRemoteRel, effectiveOutput, null, taskCts.Token);
-                    }
-
-                    task.Status = ConversionTaskStatus.Completed;
-                    task.Progress = 100.0;
-                    task.CanDownload = isSambaOutput || File.Exists(task.OutputPath);
-                    task.ErrorMessage = string.Empty;
-
-                    if (request.DeleteSourceAfterConversion && !task.IsUploadedSource)
-                    {
-                        if (isSambaSource)
-                        {
-                            await TryDeleteSambaSourceAsync(task, srcServerId, srcShare, srcRel, taskCts.Token);
-                        }
-                        else
-                        {
-                            TryDeleteSourceFile(task);
-                        }
-                    }
+                    await Task.WhenAll(activeWorkers).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
-                {
-                    task.Status = ConversionTaskStatus.Cancelled;
-                }
-                catch (Exception ex)
-                {
-                    task.Status = ConversionTaskStatus.Failed;
-                    task.ErrorMessage = ex.Message;
-                }
-                finally
-                {
-                    if (!string.IsNullOrEmpty(stagingDir) && Directory.Exists(stagingDir))
-                    {
-                        try { Directory.Delete(stagingDir, recursive: true); } catch { }
-                    }
-                }
-
-                _activeProcesses.TryRemove(task.Id, out _);
-                _taskCtsMap.TryRemove(task.Id, out _);
-                UpdateSummaryText();
-                NotifyTaskUpdated(task);
-                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                catch { }
             }
         }
         finally
         {
             _isRunning = false;
+            if (_batchStartedAt != null)
+            {
+                _batchCompletedAt = DateTimeOffset.Now;
+            }
+            if (_batchSw != null)
+            {
+                _batchElapsedSeconds = _batchSw.Elapsed.TotalSeconds;
+                _batchSw = null;
+            }
+            WriteLog("INFO", "Queue", $"批量队列结束 | {_statusSummary} | 总耗时: {TimeSpan.FromSeconds(_batchElapsedSeconds):hh\\:mm\\:ss}");
             UpdateSummaryText();
+            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        }
+    }
+
+    private void SignalWorkerDispatcher()
+    {
+        if (_isRunning)
+        {
+            _workerSignal.Release();
+        }
+    }
+
+    private TranscodeTaskDto? TryClaimNextReadyTask()
+    {
+        lock (_tasksLock)
+        {
+            var next = _tasks.FirstOrDefault(t => t.Status == ConversionTaskStatus.Ready);
+            if (next == null) return null;
+            next.Status = ConversionTaskStatus.Processing;
+            next.Progress = 0;
+            next.StartedAt = DateTimeOffset.Now;
+            next.CompletedAt = null;
+            next.ElapsedSeconds = 0;
+            next.ErrorMessage = string.Empty;
+            return next;
+        }
+    }
+
+    private async Task ProcessSingleTaskAsync(TranscodeTaskDto task, StartQueueRequest request, CancellationToken batchToken)
+    {
+        var profile = request.Profile;
+        string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
+        string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
+            ? null
+            : request.OutputDirectory;
+
+        task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
+        task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge);
+        task.CodecSummary = $"{profile.Codec} / {profile.Container}";
+
+        var hwSnapshot = DetectHardwareWithCurrentFFmpeg();
+        HardwareVendor activeVendor = profile.Acceleration;
+        string? activeDeviceId = profile.HardwareDeviceId;
+        if (activeVendor == HardwareVendor.Auto)
+        {
+            activeVendor = hwSnapshot.RecommendedVendor;
+            activeDeviceId = hwSnapshot.RecommendedDeviceId;
+        }
+
+        var effectiveProfile = new ConversionProfile
+        {
+            Codec = profile.Codec,
+            Container = profile.Container,
+            Resolution = profile.Resolution,
+            CustomLongEdge = profile.CustomLongEdge,
+            Acceleration = activeVendor,
+            HardwareDeviceId = activeDeviceId,
+            Quality = profile.Quality,
+            Preset = profile.Preset,
+            CopyAudio = profile.CopyAudio,
+            OutputDirectory = profile.OutputDirectory,
+            OverwriteExisting = profile.OverwriteExisting
+        };
+
+        if (activeVendor != HardwareVendor.CPU)
+        {
+            string devBadge = string.IsNullOrWhiteSpace(activeDeviceId)
+                ? activeVendor.ToString()
+                : $"{activeVendor} ({Path.GetFileName(activeDeviceId)})";
+            task.EngineBadge = $"{devBadge} 硬解+硬编";
+            task.EngineColorHex = "#10B981";
+        }
+        else
+        {
+            task.EngineBadge = "CPU多核软编";
+            task.EngineColorHex = "#64748B";
+        }
+
+        var taskSw = Stopwatch.StartNew();
+        using var taskCts = CancellationTokenSource.CreateLinkedTokenSource(batchToken);
+        _taskCtsMap[task.Id] = taskCts;
+        WriteLog("INFO", "Transcode", $"开始转码 [{task.FileName}] | 引擎: {task.EngineBadge} | 规格: {task.CodecSummary} / {task.TargetResolution}");
+        UpdateSummaryText();
+        NotifyTaskUpdated(task);
+        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+
+        string? stagingDir = null;
+        string effectiveInput = task.SourcePath;
+        string effectiveOutput = task.OutputPath;
+        bool isSambaSource = SambaService.TryParseSambaUri(task.SourcePath, out var srcServerId, out var srcShare, out var srcRel);
+        bool isSambaOutput = SambaService.TryParseSambaUri(task.OutputPath, out var outServerId, out var outShare, out var outRel);
+
+        try
+        {
+            if (isSambaSource)
+            {
+                var srcServer = FindSambaServer(srcServerId)
+                    ?? throw new InvalidOperationException($"找不到源 Samba 服务器配置 ({srcServerId})");
+
+                stagingDir = Path.Combine(Path.GetTempPath(), "VideoConverterSamba", task.Id);
+                Directory.CreateDirectory(stagingDir);
+
+                effectiveInput = Path.Combine(stagingDir, Path.GetFileName(srcRel));
+                task.EngineBadge = "SMB 拉取源视频...";
+                NotifyTaskUpdated(task);
+
+                await _sambaService.DownloadFileAsync(
+                    srcServer,
+                    srcShare,
+                    srcRel,
+                    effectiveInput,
+                    new Progress<double>(pct =>
+                    {
+                        task.Progress = Math.Clamp(pct * 0.05, 0, 5.0);
+                        NotifyTaskUpdated(task);
+                    }),
+                    taskCts.Token);
+
+                task.FileInfo = await _ffmpegService.ProbeVideoAsync(effectiveInput, taskCts.Token);
+
+                if (isSambaOutput)
+                {
+                    effectiveOutput = Path.Combine(stagingDir, Path.GetFileName(outRel));
+                }
+
+                task.EngineBadge = activeVendor != HardwareVendor.CPU
+                    ? $"{activeVendor} 硬解+硬编"
+                    : "CPU多核软编";
+                NotifyTaskUpdated(task);
+            }
+
+            var progressNotifySw = Stopwatch.StartNew();
+            var progress = new Progress<TranscodeProgress>(p =>
+            {
+                ApplyProgressToDto(task, p);
+                task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+                RecalculateGlobalProgress(task.Speed);
+                if (progressNotifySw.ElapsedMilliseconds >= 250 || p.Percentage >= 100.0)
+                {
+                    progressNotifySw.Restart();
+                    NotifyTaskUpdated(task);
+                }
+            });
+
+            bool hardwareFailed = false;
+
+            try
+            {
+                await _ffmpegService.TranscodeAsync(
+                    effectiveInput,
+                    effectiveOutput,
+                    effectiveProfile,
+                    task.FileInfo,
+                    activeVendor,
+                    progress,
+                    proc => _activeProcesses[task.Id] = proc,
+                    taskCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (activeVendor != HardwareVendor.CPU && !batchToken.IsCancellationRequested)
+                {
+                    hardwareFailed = true;
+                }
+                else
+                {
+                    throw new InvalidOperationException(ex.Message, ex);
+                }
+            }
+
+            if (hardwareFailed && !batchToken.IsCancellationRequested)
+            {
+                _statusSummary = $"硬件加速 ({activeVendor}) 不可用，已自动回退到 CPU 软编重试...";
+                WriteLog("WARN", "Transcode", $"[{task.FileName}] {activeVendor} 硬件加速失败，已回退 CPU 软编重试");
+                task.Status = ConversionTaskStatus.Processing;
+                task.Progress = 0;
+                task.EngineBadge = "显卡不兼容已切CPU软编";
+                task.EngineColorHex = "#D97706";
+                task.ErrorMessage = string.Empty;
+                NotifyTaskUpdated(task);
+
+                using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(batchToken);
+                _taskCtsMap[task.Id] = fallbackCts;
+
+                await _ffmpegService.TranscodeAsync(
+                    effectiveInput,
+                    effectiveOutput,
+                    effectiveProfile,
+                    task.FileInfo,
+                    HardwareVendor.CPU,
+                    progress,
+                    proc => _activeProcesses[task.Id] = proc,
+                    fallbackCts.Token);
+            }
+
+            long outputBytes = 0;
+            try
+            {
+                if (File.Exists(effectiveOutput))
+                {
+                    outputBytes = new FileInfo(effectiveOutput).Length;
+                }
+            }
+            catch { }
+            task.OutputSizeBytes = outputBytes;
+
+            if (isSambaOutput)
+            {
+                var outServer = FindSambaServer(outServerId)
+                    ?? throw new InvalidOperationException($"找不到目标 Samba 服务器配置 ({outServerId})");
+
+                task.EngineBadge = "SMB 回传结果...";
+                NotifyTaskUpdated(task);
+
+                string finalRemoteRel = await ResolveUniqueRemoteSambaOutputAsync(outServer, outShare, outRel, taskCts.Token);
+                task.OutputPath = SambaService.BuildSambaUri(outServerId, outShare, finalRemoteRel);
+
+                await _sambaService.UploadFileAsync(outServer, outShare, finalRemoteRel, effectiveOutput, null, taskCts.Token);
+            }
+
+            task.Status = ConversionTaskStatus.Completed;
+            task.Progress = 100.0;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            task.CanDownload = isSambaOutput || File.Exists(task.OutputPath);
+            task.ErrorMessage = string.Empty;
+            WriteLog("INFO", "Transcode", $"完成转码 [{task.FileName}] | 输出: {VideoFileInfo.FormatByteSize(outputBytes)} | 耗时: {TimeSpan.FromSeconds(task.ElapsedSeconds):hh\\:mm\\:ss}");
+
+            if (request.DeleteSourceAfterConversion && !task.IsUploadedSource)
+            {
+                if (isSambaSource)
+                {
+                    await TryDeleteSambaSourceAsync(task, srcServerId, srcShare, srcRel, taskCts.Token);
+                }
+                else
+                {
+                    TryDeleteSourceFile(task);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            task.Status = ConversionTaskStatus.Cancelled;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            WriteLog("WARN", "Transcode", $"已取消任务 [{task.FileName}] | 耗时: {TimeSpan.FromSeconds(task.ElapsedSeconds):hh\\:mm\\:ss}");
+        }
+        catch (Exception ex)
+        {
+            task.Status = ConversionTaskStatus.Failed;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            task.ErrorMessage = ex.Message;
+            WriteLog("ERROR", "Transcode", $"转码失败 [{task.FileName}]: {ex.Message}");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(stagingDir) && Directory.Exists(stagingDir))
+            {
+                try { Directory.Delete(stagingDir, recursive: true); } catch { }
+            }
+
+            _activeProcesses.TryRemove(task.Id, out _);
+            _taskCtsMap.TryRemove(task.Id, out _);
+            UpdateSummaryText();
+            NotifyTaskUpdated(task);
             QueueSnapshotReceived?.Invoke(BuildSnapshot());
         }
     }
@@ -1175,9 +1318,17 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
     public Task ClearCompletedAsync(CancellationToken ct = default)
     {
+        int removed;
         lock (_tasksLock)
         {
-            _tasks.RemoveAll(t => t.Status == ConversionTaskStatus.Completed || t.Status == ConversionTaskStatus.Cancelled);
+            removed = _tasks.RemoveAll(t =>
+                t.Status == ConversionTaskStatus.Completed ||
+                t.Status == ConversionTaskStatus.Cancelled ||
+                t.Status == ConversionTaskStatus.Failed);
+        }
+        if (removed > 0)
+        {
+            WriteLog("INFO", "Queue", $"已清空 {removed} 个已处理任务（保留待处理及进行中任务）");
         }
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
@@ -1192,6 +1343,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
             _tasks.Clear();
         }
         _globalProgress = 0;
+        _batchStartedAt = null;
+        _batchCompletedAt = null;
+        _batchElapsedSeconds = 0;
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
     }
@@ -1209,6 +1363,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _importProgress = 0;
         _importStatusText = string.Empty;
         _statusSummary = "已取消文件导入";
+        WriteLog("WARN", "Import", "用户主动取消了当前文件导入");
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
         return Task.CompletedTask;
     }
@@ -1232,6 +1387,27 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 _importCts = null;
             }
         }
+    }
+
+    public Task<QueueSnapshotDto> SetMaxConcurrentTasksAsync(int maxConcurrentTasks, CancellationToken ct = default)
+    {
+        int clamped = Math.Clamp(maxConcurrentTasks, 1, 8);
+        Volatile.Write(ref _maxConcurrentTasks, clamped);
+
+        var settings = _settingsService.LoadSettings();
+        if (settings.MaxConcurrentTasks != clamped)
+        {
+            settings.MaxConcurrentTasks = clamped;
+            _settingsService.SaveSettings(settings);
+        }
+
+        WriteLog("INFO", "Queue", $"批量同时处理数已调整为 {clamped} 个" + (_isRunning ? " (实时生效)" : string.Empty));
+        SignalWorkerDispatcher();
+
+        UpdateSummaryText();
+        var snapshot = BuildSnapshot();
+        QueueSnapshotReceived?.Invoke(snapshot);
+        return Task.FromResult(snapshot);
     }
 
     public Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
@@ -1424,11 +1600,16 @@ public class LocalTranscodeBackend : ITranscodeBackend
         }
     }
 
-    private void RecalculateGlobalProgress()
+    private void RecalculateGlobalProgress(string? latestSpeed = null)
     {
         lock (_tasksLock)
         {
             _globalProgress = _tasks.Count == 0 ? 0 : Math.Clamp(_tasks.Sum(t => t.Progress) / _tasks.Count, 0, 100);
+            if (!string.IsNullOrWhiteSpace(latestSpeed))
+            {
+                int processing = _tasks.Count(t => t.Status == ConversionTaskStatus.Processing);
+                _globalSpeed = processing > 1 ? $"{latestSpeed} ({processing}并发)" : latestSpeed;
+            }
         }
     }
 
@@ -1458,7 +1639,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
     {
         lock (_tasksLock)
         {
-            return new QueueSnapshotDto
+            double batchElapsed = _isRunning && _batchSw != null
+                ? _batchSw.Elapsed.TotalSeconds
+                : _batchElapsedSeconds;
+
+            var snapshot = new QueueSnapshotDto
             {
                 IsRunning = _isRunning,
                 IsAllPaused = _isAllPaused,
@@ -1468,13 +1653,38 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 IsImporting = _isImporting,
                 ImportProgress = _importProgress,
                 ImportStatusText = _importStatusText,
+                BatchStartedAt = _batchStartedAt,
+                BatchCompletedAt = _batchCompletedAt,
+                BatchElapsedSeconds = batchElapsed,
+                MaxConcurrentTasks = Volatile.Read(ref _maxConcurrentTasks),
                 Tasks = _tasks.Select(CloneTask).ToList()
             };
+
+            var utf8 = JsonSerializer.SerializeToUtf8Bytes(snapshot, VideoConverterJsonContext.Default.QueueSnapshotDto);
+            Volatile.Write(ref _cachedQueueSnapshotBytes, utf8);
+            if (_enableQueuePersistence && !_isImporting)
+            {
+                SchedulePersistQueueState(utf8);
+            }
+            return snapshot;
         }
+    }
+
+    public byte[] GetCachedQueueSnapshotUtf8()
+    {
+        var cached = Volatile.Read(ref _cachedQueueSnapshotBytes);
+        if (cached != null)
+        {
+            return cached;
+        }
+
+        BuildSnapshot();
+        return Volatile.Read(ref _cachedQueueSnapshotBytes) ?? Array.Empty<byte>();
     }
 
     private void NotifyTaskUpdated(TranscodeTaskDto dto)
     {
+        Volatile.Write(ref _cachedQueueSnapshotBytes, null);
         TaskUpdated?.Invoke(CloneTask(dto));
     }
 
@@ -1504,8 +1714,62 @@ public class LocalTranscodeBackend : ITranscodeBackend
         EngineColorHex = t.EngineColorHex,
         SourceDeleted = t.SourceDeleted,
         CanDownload = t.CanDownload,
-        IsUploadedSource = t.IsUploadedSource
+        IsUploadedSource = t.IsUploadedSource,
+        StartedAt = t.StartedAt,
+        CompletedAt = t.CompletedAt,
+        ElapsedSeconds = t.ElapsedSeconds
     };
+
+    public Task<IReadOnlyList<LogEntryDto>> GetLogsAsync(CancellationToken ct = default)
+    {
+        lock (_logLock)
+        {
+            return Task.FromResult<IReadOnlyList<LogEntryDto>>(_logs.ToList());
+        }
+    }
+
+    public Task ClearLogsAsync(CancellationToken ct = default)
+    {
+        lock (_logLock)
+        {
+            _logs.Clear();
+        }
+        WriteLog("INFO", "System", "运行日志已清空");
+        return Task.CompletedTask;
+    }
+
+    public string? GetLogsDownloadUrl() => null;
+
+    private void WriteLog(string level, string category, string message)
+    {
+        var entry = new LogEntryDto
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Timestamp = DateTimeOffset.Now,
+            Level = level,
+            Category = category,
+            Message = message
+        };
+
+        lock (_logLock)
+        {
+            _logs.Add(entry);
+            if (_logs.Count > 500)
+            {
+                _logs.RemoveRange(0, _logs.Count - 500);
+            }
+
+            try
+            {
+                Directory.CreateDirectory(_logDir);
+                string logFile = Path.Combine(_logDir, $"videoconverter-{entry.Timestamp.ToLocalTime():yyyy-MM-dd}.log");
+                File.AppendAllText(logFile, $"[{entry.Timestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss}] [{level}] [{category}] {message}{Environment.NewLine}");
+            }
+            catch { }
+        }
+
+        LogAdded?.Invoke(entry);
+    }
 
     private static EngineStatusDto CloneEngineStatus(EngineStatusDto e) => new()
     {
@@ -1588,7 +1852,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
         Height = src.Height,
         VideoCodec = src.VideoCodec,
         AudioCodec = src.AudioCodec,
-        FrameRate = src.FrameRate
+        FrameRate = src.FrameRate,
+        BitrateKbps = src.BitrateKbps
     };
 
     private static string GetCacheDirectory()
@@ -1638,5 +1903,71 @@ public class LocalTranscodeBackend : ITranscodeBackend
             }
             catch { }
         }
+    }
+
+    private void LoadQueueState()
+    {
+        lock (_queuePersistIoLock)
+        {
+            try
+            {
+                if (!File.Exists(_queueStatePath)) return;
+                byte[] jsonBytes = File.ReadAllBytes(_queueStatePath);
+                var saved = JsonSerializer.Deserialize(jsonBytes, VideoConverterJsonContext.Default.QueueSnapshotDto);
+                if (saved?.Tasks == null || saved.Tasks.Count == 0) return;
+
+                lock (_tasksLock)
+                {
+                    _tasks.Clear();
+                    foreach (var t in saved.Tasks)
+                    {
+                        if (t.Status == ConversionTaskStatus.Processing || t.Status == ConversionTaskStatus.Paused)
+                        {
+                            t.Status = ConversionTaskStatus.Ready;
+                            t.Progress = 0;
+                            t.Speed = "0.0x";
+                            t.Fps = 0;
+                            t.Eta = "--:--";
+                        }
+                        _tasks.Add(t);
+                    }
+                    _batchStartedAt = saved.BatchStartedAt;
+                    _batchCompletedAt = saved.BatchCompletedAt;
+                    _batchElapsedSeconds = saved.BatchElapsedSeconds;
+                }
+                UpdateSummaryText();
+            }
+            catch { }
+        }
+    }
+
+    private void SchedulePersistQueueState(byte[] utf8Bytes)
+    {
+        long nowTicks = Environment.TickCount64;
+        long prevTicks = Interlocked.Read(ref _lastQueuePersistTicks);
+        if (_isRunning && nowTicks - prevTicks < 1500)
+        {
+            return;
+        }
+        Interlocked.Exchange(ref _lastQueuePersistTicks, nowTicks);
+
+        _ = Task.Run(() =>
+        {
+            lock (_queuePersistIoLock)
+            {
+                try
+                {
+                    string? dir = Path.GetDirectoryName(_queueStatePath);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+                    string tmp = _queueStatePath + ".tmp";
+                    File.WriteAllBytes(tmp, utf8Bytes);
+                    File.Move(tmp, _queueStatePath, overwrite: true);
+                }
+                catch { }
+            }
+        });
     }
 }

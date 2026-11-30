@@ -253,6 +253,8 @@ public class ServiceTests
         Assert.Equal(1280, probe.Width);
         Assert.Equal(720, probe.Height);
         Assert.True(probe.Duration.TotalSeconds > 1);
+        Assert.True(probe.EffectiveBitrateKbps > 0);
+        Assert.NotEqual("--", probe.BitrateFormatted);
 
         string outputPath = Path.Combine(Path.GetTempPath(), $"test_transcode_{Guid.NewGuid():N}.mkv");
         var profile = new ConversionProfile
@@ -1152,6 +1154,349 @@ public class ServiceTests
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
             try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task VideoFileInfo_ComputesFallbackBitrate_AndSortByBitrateWorks()
+    {
+        // Legacy cached VideoFileInfo with BitrateKbps=0 still computes bitrate from FileSizeBytes & Duration
+        var low = new VideoFileInfo { FilePath = "low.mp4", FileName = "low.mp4", FileSizeBytes = 500_000, Duration = TimeSpan.FromSeconds(10) }; // 400 kbps
+        var high = new VideoFileInfo { FilePath = "high.mp4", FileName = "high.mp4", FileSizeBytes = 2_500_000, Duration = TimeSpan.FromSeconds(10), BitrateKbps = 2000 }; // 2.0 Mbps
+        Assert.Equal(400, low.EffectiveBitrateKbps);
+        Assert.Equal("400 kbps", low.BitrateFormatted);
+        Assert.Equal("2.0 Mbps", high.BitrateFormatted);
+
+        var (vm, backend) = CreateTestViewModel();
+        await vm.InitializeAsync();
+
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_br_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string f1 = Path.Combine(dir, "a.mp4");
+        string f2 = Path.Combine(dir, "b.mp4");
+        File.Copy(ResolveSampleVideoPath(), f1);
+        File.WriteAllBytes(f2, new byte[1024]); // non-video / tiny dummy -> 0 bitrate
+
+        try
+        {
+            await vm.AddVideoFilesAsync(new[] { f1, f2 });
+            Assert.Equal(2, vm.Tasks.Count);
+
+            await vm.SortByColumnAsync("Bitrate");
+            Assert.Equal("b.mp4", vm.Tasks[0].FileName);
+            await vm.SortByColumnAsync("Bitrate");
+            Assert.Equal("a.mp4", vm.Tasks[0].FileName);
+            Assert.True(vm.Tasks[0].FileInfo.EffectiveBitrateKbps > 0);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task TaskAndBatchTiming_And_RuntimeLogging_TrackExecutionLifecycle()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_log_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string v1 = Path.Combine(dir, "sample.mp4");
+        File.Copy(ResolveSampleVideoPath(), v1);
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"vc_log_settings_{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var (vm, backend) = CreateTestViewModel(new AppSettingsService(settingsPath));
+            var liveLogs = new List<LogEntryDto>();
+            backend.LogAdded += entry => liveLogs.Add(entry);
+
+            await vm.InitializeAsync();
+            await vm.AddVideoFilesAsync(new[] { v1 });
+            await vm.StartAllAsync();
+
+            var task = vm.Tasks[0];
+            Assert.Equal(ConversionTaskStatus.Completed, task.Status);
+            Assert.NotNull(task.StartedAt);
+            Assert.NotNull(task.CompletedAt);
+            Assert.True(task.CompletedAt >= task.StartedAt);
+            Assert.True(task.ElapsedSeconds >= 0);
+            Assert.True(task.HasTiming);
+            Assert.Contains("耗时", task.TimingCompactText);
+
+            Assert.True(vm.HasBatchTiming);
+            Assert.NotNull(vm.BatchStartedAt);
+            Assert.NotNull(vm.BatchCompletedAt);
+            Assert.True(vm.BatchElapsedSeconds >= 0);
+            Assert.NotEqual("--", vm.BatchElapsedText);
+
+            Assert.NotEmpty(liveLogs);
+            Assert.Contains(liveLogs, l => l.Category == "Transcode" && l.Message.Contains("完成转码"));
+
+            await vm.OpenLogViewerCommand.ExecuteAsync(null);
+            Assert.True(vm.IsLogViewerOpen);
+            Assert.NotEmpty(vm.FilteredLogEntries);
+
+            await vm.ClearLogsCommand.ExecuteAsync(null);
+            Assert.Single(vm.LogEntries); // Contains fresh "运行日志已清空" entry
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { if (File.Exists(settingsPath)) File.Delete(settingsPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task LocalTranscodeBackend_QueueJsonPersistence_And_CachedUtf8Snapshot_Work()
+    {
+        string cacheDir = Path.Combine(Path.GetTempPath(), $"vc_qcache_{Guid.NewGuid():N}");
+        string mediaDir = Path.Combine(Path.GetTempPath(), $"vc_qmedia_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(cacheDir);
+        Directory.CreateDirectory(mediaDir);
+        string video = Path.Combine(mediaDir, "queued.mp4");
+        File.Copy(ResolveSampleVideoPath(), video);
+        string settingsPath = Path.Combine(cacheDir, "settings.json");
+
+        try
+        {
+            var backend1 = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath),
+                enableQueuePersistence: true,
+                cacheDirectoryOverride: cacheDir);
+
+            await backend1.AddLocalPathsAsync(new[] { video }, new ConversionProfile(), saveToSource: true, outputDir: null);
+
+            byte[] cachedUtf8 = backend1.GetCachedQueueSnapshotUtf8();
+            Assert.NotEmpty(cachedUtf8);
+            Assert.Contains("queued.mp4", Encoding.UTF8.GetString(cachedUtf8));
+
+            // Wait briefly for background queue_state.json flush
+            string qPath = Path.Combine(cacheDir, "queue_state.json");
+            for (int i = 0; i < 20 && !File.Exists(qPath); i++)
+            {
+                await Task.Delay(50);
+            }
+            Assert.True(File.Exists(qPath));
+
+            // New backend instance with same cache dir restores queue automatically
+            var backend2 = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: new AppSettingsService(settingsPath),
+                enableQueuePersistence: true,
+                cacheDirectoryOverride: cacheDir);
+
+            var restored = await backend2.GetQueueSnapshotAsync();
+            Assert.Single(restored.Tasks);
+            Assert.Equal("queued.mp4", restored.Tasks[0].FileName);
+        }
+        finally
+        {
+            try { Directory.Delete(cacheDir, recursive: true); } catch { }
+            try { Directory.Delete(mediaDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class ConcurrencyGateFFmpegService : IFFmpegService
+    {
+        private readonly TaskCompletionSource _firstTaskStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseFirstTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _inFlight;
+        private int _maxObservedInFlight;
+        private int _startedCount;
+
+        public Task WaitFirstTaskStartedAsync() => _firstTaskStarted.Task;
+        public void ReleaseBlockedTasks() => _releaseFirstTask.TrySetResult();
+        public int MaxObservedInFlight => Volatile.Read(ref _maxObservedInFlight);
+        public int CurrentInFlight => Volatile.Read(ref _inFlight);
+
+        public string? CustomFFmpegPath { get; set; }
+        public string? FindFFmpeg() => "ffmpeg";
+        public bool IsFFmpegAvailable() => true;
+        public Task<string?> GetFFmpegVersionAsync(string? ffmpegPath = null, CancellationToken ct = default) => Task.FromResult<string?>("7.0");
+
+        public Task<VideoFileInfo> ProbeVideoAsync(string filePath, CancellationToken ct = default) => Task.FromResult(new VideoFileInfo
+        {
+            FilePath = filePath,
+            FileName = Path.GetFileName(filePath),
+            FileSizeBytes = File.Exists(filePath) ? new FileInfo(filePath).Length : 1024,
+            Duration = TimeSpan.FromSeconds(5),
+            Width = 1280,
+            Height = 720
+        });
+
+        public async Task TranscodeAsync(
+            string inputPath,
+            string outputPath,
+            ConversionProfile profile,
+            VideoFileInfo sourceInfo,
+            HardwareVendor activeVendor,
+            IProgress<TranscodeProgress>? progress,
+            Action<System.Diagnostics.Process>? onProcessStarted,
+            CancellationToken ct = default)
+        {
+            int nowInFlight = Interlocked.Increment(ref _inFlight);
+            while (true)
+            {
+                int prev = Volatile.Read(ref _maxObservedInFlight);
+                if (nowInFlight <= prev || Interlocked.CompareExchange(ref _maxObservedInFlight, nowInFlight, prev) == prev)
+                {
+                    break;
+                }
+            }
+
+            try
+            {
+                int idx = Interlocked.Increment(ref _startedCount);
+                if (idx == 1)
+                {
+                    _firstTaskStarted.TrySetResult();
+                }
+
+                await _releaseFirstTask.Task.WaitAsync(ct);
+                File.WriteAllBytes(outputPath, new byte[256]);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlight);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task BatchConcurrency_DefaultsToOne_AndScalesInRealTimeWhileRunning()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_conc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        for (int i = 1; i <= 4; i++)
+        {
+            File.WriteAllBytes(Path.Combine(dir, $"v{i}.mp4"), new byte[1024]);
+        }
+        string settingsPath = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var settingsService = new AppSettingsService(settingsPath);
+            Assert.Equal(1, settingsService.LoadSettings().MaxConcurrentTasks);
+
+            var gateFfmpeg = new ConcurrencyGateFFmpegService();
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                gateFfmpeg,
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: settingsService);
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), settingsService, autoInitialize: false);
+            await vm.InitializeAsync();
+            Assert.Equal(1, vm.MaxConcurrentTasks);
+
+            await backend.AddLocalPathsAsync(
+                Enumerable.Range(1, 4).Select(i => Path.Combine(dir, $"v{i}.mp4")),
+                new ConversionProfile(),
+                saveToSource: true,
+                outputDir: null);
+
+            // Start batch in background with default concurrency = 1
+            var runTask = vm.StartAllAsync();
+            await gateFfmpeg.WaitFirstTaskStartedAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(80);
+
+            // Only 1 task should be running at default concurrency
+            Assert.Equal(1, gateFfmpeg.CurrentInFlight);
+            Assert.Equal(1, gateFfmpeg.MaxObservedInFlight);
+
+            // Increase concurrency to 3 while task 1 is still running -> tasks 2 & 3 must start immediately!
+            vm.MaxConcurrentTasks = 3;
+
+            for (int i = 0; i < 40 && gateFfmpeg.CurrentInFlight < 3; i++)
+            {
+                await Task.Delay(25);
+            }
+
+            Assert.Equal(3, gateFfmpeg.CurrentInFlight);
+            Assert.Equal(3, gateFfmpeg.MaxObservedInFlight);
+            Assert.Equal(3, settingsService.LoadSettings().MaxConcurrentTasks);
+
+            // Release all blocked tasks and wait for full queue completion
+            gateFfmpeg.ReleaseBlockedTasks();
+            await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var finalSnapshot = await backend.GetQueueSnapshotAsync();
+            Assert.Equal(3, finalSnapshot.MaxConcurrentTasks);
+            Assert.All(finalSnapshot.Tasks, t => Assert.Equal(ConversionTaskStatus.Completed, t.Status));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ClearCompleted_NoConfirmation_And_ClearAllConfirmationPrompt_Work()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"vc_clr_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        string f1 = Path.Combine(dir, "done.mp4");
+        string f2 = Path.Combine(dir, "ready.mp4");
+        File.WriteAllBytes(f1, new byte[1024]);
+        File.WriteAllBytes(f2, new byte[1024]);
+        string settingsPath = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var settingsService = new AppSettingsService(settingsPath);
+            var backend = new LocalTranscodeBackend(
+                new DualGpuHardwareService(),
+                new OutputSizeSimFFmpegService(),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                settingsService: settingsService);
+
+            var vm = new MainViewModel(backend, new NoopPlatformFileActions(), settingsService, autoInitialize: false);
+            await vm.InitializeAsync();
+
+            await backend.AddLocalPathsAsync(new[] { f1 }, new ConversionProfile(), saveToSource: true, outputDir: null);
+            await vm.StartAllAsync(); // f1 -> Completed
+
+            await backend.AddLocalPathsAsync(new[] { f2 }, new ConversionProfile(), saveToSource: true, outputDir: null); // f2 -> Ready
+            Assert.Equal(2, vm.Tasks.Count);
+            Assert.True(vm.HasProcessedTasks);
+
+            // Clear processed tasks directly without confirmation
+            await vm.ClearCompletedAsync();
+            Assert.Single(vm.Tasks);
+            Assert.Equal("ready.mp4", vm.Tasks[0].FileName);
+            Assert.False(vm.HasProcessedTasks);
+
+            // RequestClearAll opens confirmation modal instead of wiping immediately
+            vm.RequestClearAll();
+            Assert.True(vm.IsClearAllConfirmOpen);
+            Assert.Single(vm.Tasks);
+
+            // Cancelling preserves queue
+            vm.CancelClearAllConfirm();
+            Assert.False(vm.IsClearAllConfirmOpen);
+            Assert.Single(vm.Tasks);
+
+            // Confirming clears the remaining queue
+            vm.RequestClearAll();
+            await vm.ConfirmClearAllAsync();
+            Assert.False(vm.IsClearAllConfirmOpen);
+            Assert.Empty(vm.Tasks);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
 }

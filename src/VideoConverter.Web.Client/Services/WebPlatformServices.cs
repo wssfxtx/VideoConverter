@@ -116,7 +116,9 @@ public sealed class WebPlatformFileActions : IPlatformFileActions
 
     public Task OpenOrDownloadOutputAsync(string taskId, string outputPath)
     {
-        string? url = _backend.GetOutputDownloadUrl(taskId);
+        string? url = taskId == "__logs__"
+            ? _backend.GetLogsDownloadUrl()
+            : _backend.GetOutputDownloadUrl(taskId);
         if (!string.IsNullOrWhiteSpace(url))
         {
             BrowserInterop.TriggerDownload(url);
@@ -150,6 +152,7 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     public event Action<QueueSnapshotDto>? QueueSnapshotReceived;
     public event Action<TranscodeTaskDto>? TaskUpdated;
     public event Action<EngineStatusDto>? EngineStatusUpdated;
+    public event Action<LogEntryDto>? LogAdded;
 
     public WebTranscodeBackend(string baseUrl)
     {
@@ -172,6 +175,7 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
         _hub.On<QueueSnapshotDto>("QueueSnapshotReceived", s => QueueSnapshotReceived?.Invoke(s));
         _hub.On<TranscodeTaskDto>("TaskUpdated", t => TaskUpdated?.Invoke(t));
         _hub.On<EngineStatusDto>("EngineStatusUpdated", e => EngineStatusUpdated?.Invoke(e));
+        _hub.On<LogEntryDto>("LogAdded", l => LogAdded?.Invoke(l));
     }
 
     private async Task EnsureHubConnectedAsync()
@@ -190,13 +194,13 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
 
     public async Task<EngineStatusDto> GetEngineStatusAsync(CancellationToken ct = default)
     {
-        await EnsureHubConnectedAsync();
+        _ = EnsureHubConnectedAsync();
         return await _http.GetFromJsonAsync("api/engine/status", VideoConverterJsonContext.Default.EngineStatusDto, ct) ?? new EngineStatusDto();
     }
 
     public async Task<EngineStatusDto> AutoDetectFFmpegAsync(CancellationToken ct = default)
     {
-        await EnsureHubConnectedAsync();
+        _ = EnsureHubConnectedAsync();
         var resp = await _http.PostAsync("api/engine/detect", null, ct);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.EngineStatusDto, ct) ?? new EngineStatusDto();
@@ -218,7 +222,7 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
 
     public async Task<QueueSnapshotDto> GetQueueSnapshotAsync(CancellationToken ct = default)
     {
-        await EnsureHubConnectedAsync();
+        _ = EnsureHubConnectedAsync();
         return await _http.GetFromJsonAsync("api/queue", VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
     }
 
@@ -350,6 +354,14 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     public async Task CancelImportAsync(CancellationToken ct = default)
         => await _http.PostAsync("api/queue/cancel-import", null, ct);
 
+    public async Task<QueueSnapshotDto> SetMaxConcurrentTasksAsync(int maxConcurrentTasks, CancellationToken ct = default)
+    {
+        var req = new SetConcurrencyRequest { MaxConcurrentTasks = maxConcurrentTasks };
+        var resp = await _http.PostAsJsonAsync("api/queue/concurrency", req, VideoConverterJsonContext.Default.SetConcurrencyRequest, ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadFromJsonAsync(VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
+    }
+
     public async Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default)
     {
         var req = new ReorderTasksRequest { TaskIds = taskIds.ToList() };
@@ -371,6 +383,16 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
 
     public string? GetOutputDownloadUrl(string taskId)
         => $"{_baseUrl}/api/tasks/{Uri.EscapeDataString(taskId)}/download";
+
+    public async Task<IReadOnlyList<LogEntryDto>> GetLogsAsync(CancellationToken ct = default)
+        => await _http.GetFromJsonAsync("api/logs", VideoConverterJsonContext.Default.ListLogEntryDto, ct)
+           ?? new List<LogEntryDto>();
+
+    public async Task ClearLogsAsync(CancellationToken ct = default)
+        => await _http.PostAsync("api/logs/clear", null, ct);
+
+    public string? GetLogsDownloadUrl()
+        => $"{_baseUrl}/api/logs/download";
 
     public async Task<IReadOnlyList<SambaServerConfig>> GetSambaServersAsync(CancellationToken ct = default)
         => await _http.GetFromJsonAsync("api/samba/servers", VideoConverterJsonContext.Default.ListSambaServerConfig, ct)

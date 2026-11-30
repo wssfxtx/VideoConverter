@@ -68,6 +68,24 @@ public partial class SambaBrowserEntryViewModel : ObservableObject
     }
 }
 
+public sealed class LogEntryViewModel
+{
+    public LogEntryDto Entry { get; }
+    public string TimeText => Entry.Timestamp.ToLocalTime().ToString("HH:mm:ss");
+    public string Level => Entry.Level;
+    public string Category => Entry.Category;
+    public string Message => Entry.Message;
+    public bool IsErrorOrWarning => Entry.Level is "ERROR" or "WARN";
+    public string LevelColorHex => Entry.Level switch
+    {
+        "ERROR" => "#EF4444",
+        "WARN" => "#D97706",
+        _ => "#0284C7"
+    };
+
+    public LogEntryViewModel(LogEntryDto entry) => Entry = entry;
+}
+
 public partial class MainViewModel : ViewModelBase
 {
     private readonly ITranscodeBackend _backend;
@@ -127,6 +145,13 @@ public partial class MainViewModel : ViewModelBase
     private bool _deleteSourceAfterConversion = false;
 
     [ObservableProperty]
+    private int _maxConcurrentTasks = 1;
+
+    private bool _suppressConcurrencySync;
+
+    public IReadOnlyList<int> AvailableConcurrencyOptions { get; } = new[] { 1, 2, 3, 4, 6, 8 };
+
+    [ObservableProperty]
     private string _outputDirectoryPlaceholder = "保存在各个视频源文件同级目录 (保持子文件夹结构)";
 
     [ObservableProperty]
@@ -145,6 +170,7 @@ public partial class MainViewModel : ViewModelBase
     public bool IsSortedByFileName => SortColumn == "FileName";
     public bool IsSortedBySourcePath => SortColumn == "SourcePath";
     public bool IsSortedBySize => SortColumn == "Size";
+    public bool IsSortedByBitrate => SortColumn == "Bitrate";
     public bool IsSortedByOutputSize => SortColumn == "OutputSize";
     public bool IsSortedByResolution => SortColumn == "Resolution";
     public bool IsSortedByProgress => SortColumn == "Progress";
@@ -159,6 +185,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsSortedByFileName));
         OnPropertyChanged(nameof(IsSortedBySourcePath));
         OnPropertyChanged(nameof(IsSortedBySize));
+        OnPropertyChanged(nameof(IsSortedByBitrate));
         OnPropertyChanged(nameof(IsSortedByOutputSize));
         OnPropertyChanged(nameof(IsSortedByResolution));
         OnPropertyChanged(nameof(IsSortedByProgress));
@@ -170,6 +197,17 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isAllPaused = false;
+
+    [ObservableProperty]
+    private bool _isClearAllConfirmOpen = false;
+
+    [ObservableProperty]
+    private string _clearAllConfirmMessage = string.Empty;
+
+    public bool HasProcessedTasks => Tasks.Any(t =>
+        t.Status == ConversionTaskStatus.Completed ||
+        t.Status == ConversionTaskStatus.Cancelled ||
+        t.Status == ConversionTaskStatus.Failed);
 
     [ObservableProperty]
     private double _globalProgress = 0;
@@ -307,6 +345,50 @@ public partial class MainViewModel : ViewModelBase
     private CancellationTokenSource? _importCts;
 
     [ObservableProperty]
+    private DateTimeOffset? _batchStartedAt;
+
+    [ObservableProperty]
+    private DateTimeOffset? _batchCompletedAt;
+
+    [ObservableProperty]
+    private double _batchElapsedSeconds;
+
+    [ObservableProperty]
+    private bool _isLogViewerOpen;
+
+    [ObservableProperty]
+    private bool _showErrorsOnly;
+
+    [ObservableProperty]
+    private int _logErrorCount;
+
+    [ObservableProperty]
+    private ObservableCollection<LogEntryViewModel> _logEntries = new();
+
+    [ObservableProperty]
+    private ObservableCollection<LogEntryViewModel> _filteredLogEntries = new();
+
+    public bool HasLogErrors => LogErrorCount > 0;
+    public bool CanDownloadLogs => !string.IsNullOrWhiteSpace(_backend.GetLogsDownloadUrl());
+    public bool HasBatchTiming => BatchStartedAt != null;
+    public string BatchStartedAtText => BatchStartedAt?.ToLocalTime().ToString("HH:mm:ss") ?? "--";
+    public string BatchCompletedAtText => BatchCompletedAt?.ToLocalTime().ToString("HH:mm:ss") ?? (IsRunning ? "转码中" : "--");
+    public string BatchElapsedText => BatchStartedAt == null ? "--" : TaskItemViewModel.FormatElapsedSeconds(BatchElapsedSeconds);
+
+    partial void OnBatchStartedAtChanged(DateTimeOffset? value) => NotifyBatchTimingChanged();
+    partial void OnBatchCompletedAtChanged(DateTimeOffset? value) => NotifyBatchTimingChanged();
+    partial void OnBatchElapsedSecondsChanged(double value) => NotifyBatchTimingChanged();
+    partial void OnShowErrorsOnlyChanged(bool value) => RebuildFilteredLogs();
+
+    private void NotifyBatchTimingChanged()
+    {
+        OnPropertyChanged(nameof(HasBatchTiming));
+        OnPropertyChanged(nameof(BatchStartedAtText));
+        OnPropertyChanged(nameof(BatchCompletedAtText));
+        OnPropertyChanged(nameof(BatchElapsedText));
+    }
+
+    [ObservableProperty]
     private string _sambaStatusMessage = "选择左侧已保存的 Samba 服务器，或点击“新增服务器”进行挂载";
 
     [ObservableProperty]
@@ -398,6 +480,7 @@ public partial class MainViewModel : ViewModelBase
         _backend.QueueSnapshotReceived += OnQueueSnapshotReceived;
         _backend.TaskUpdated += OnTaskUpdated;
         _backend.EngineStatusUpdated += OnEngineStatusUpdated;
+        _backend.LogAdded += OnLogAdded;
 
         LoadThemeSettings();
         UpdateEstimatedBitrate();
@@ -410,16 +493,31 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task InitializeAsync()
     {
-        var status = await _backend.AutoDetectFFmpegAsync();
-        ApplyEngineStatus(status);
+        // Load queue, cached engine status, and logs concurrently; avoid re-running FFmpeg/GPU probe on every Web page open
+        var queueTask = _backend.GetQueueSnapshotAsync();
+        var statusTask = Capabilities.SupportsServerDirectoryBrowser
+            ? _backend.GetEngineStatusAsync()
+            : _backend.AutoDetectFFmpegAsync();
+        var logsTask = _backend.GetLogsAsync();
 
-        var snapshot = await _backend.GetQueueSnapshotAsync();
+        var snapshot = await queueTask;
         ApplyQueueSnapshot(snapshot);
+
+        var status = await statusTask;
+        ApplyEngineStatus(status);
+        if (Capabilities.SupportsServerDirectoryBrowser && !status.IsFFmpegAvailable && !status.IsDownloadingFFmpeg)
+        {
+            _ = AutoDetectFFmpegAsync();
+        }
+
+        var logs = await logsTask;
+        RunOnUiThread(() => SetLogs(logs));
     }
 
     private void OnQueueSnapshotReceived(QueueSnapshotDto snapshot) => RunOnUiThread(() => ApplyQueueSnapshot(snapshot));
     private void OnTaskUpdated(TranscodeTaskDto dto) => RunOnUiThread(() => ApplyTaskDto(dto));
     private void OnEngineStatusUpdated(EngineStatusDto status) => RunOnUiThread(() => ApplyEngineStatus(status));
+    private void OnLogAdded(LogEntryDto entry) => RunOnUiThread(() => AppendLog(entry));
 
     private static void RunOnUiThread(Action action)
     {
@@ -505,6 +603,26 @@ public partial class MainViewModel : ViewModelBase
         IsImportingFiles = snapshot.IsImporting;
         ImportProgress = snapshot.ImportProgress;
         ImportStatusText = snapshot.ImportStatusText ?? string.Empty;
+        BatchStartedAt = snapshot.BatchStartedAt;
+        BatchCompletedAt = snapshot.BatchCompletedAt;
+        BatchElapsedSeconds = snapshot.BatchElapsedSeconds;
+        if (snapshot.MaxConcurrentTasks > 0)
+        {
+            int clampedConcurrency = Math.Clamp(snapshot.MaxConcurrentTasks, 1, 8);
+            if (MaxConcurrentTasks != clampedConcurrency)
+            {
+                _suppressConcurrencySync = true;
+                try
+                {
+                    MaxConcurrentTasks = clampedConcurrency;
+                }
+                finally
+                {
+                    _suppressConcurrencySync = false;
+                }
+                SaveCurrentSettings();
+            }
+        }
         if (!string.IsNullOrWhiteSpace(snapshot.StatusSummary))
         {
             StatusSummary = snapshot.StatusSummary;
@@ -554,14 +672,17 @@ public partial class MainViewModel : ViewModelBase
         }
 
         OnPropertyChanged(nameof(HasTasks));
+        OnPropertyChanged(nameof(HasProcessedTasks));
         NotifyTotalSizesChanged();
     }
 
     private void ApplyTaskDto(TranscodeTaskDto dto)
     {
         var existing = Tasks.FirstOrDefault(t => t.Id == dto.Id);
+        bool sizeOrStatusChanged = false;
         if (existing != null)
         {
+            sizeOrStatusChanged = existing.Status != dto.Status || existing.OutputSizeBytes != dto.OutputSizeBytes;
             existing.ApplyDto(dto);
             existing.IsDarkTheme = IsDarkTheme;
         }
@@ -570,7 +691,15 @@ public partial class MainViewModel : ViewModelBase
             GlobalProgress = Math.Clamp(Tasks.Sum(t => t.Progress) / Tasks.Count, 0, 100);
         }
         GlobalSpeed = dto.Speed;
-        NotifyTotalSizesChanged();
+        if (IsRunning && BatchStartedAt != null)
+        {
+            BatchElapsedSeconds = Math.Max(BatchElapsedSeconds, (DateTimeOffset.Now - BatchStartedAt.Value).TotalSeconds);
+        }
+        if (sizeOrStatusChanged)
+        {
+            OnPropertyChanged(nameof(HasProcessedTasks));
+            NotifyTotalSizesChanged();
+        }
     }
 
     public long TotalSourceSizeBytes => Tasks.Sum(t => Math.Max(0L, t.FileInfo.FileSizeBytes));
@@ -631,6 +760,15 @@ public partial class MainViewModel : ViewModelBase
         SaveToSourceDirectory = settings.SaveToSourceDirectory;
         DeleteSourceAfterConversion = settings.DeleteSourceAfterConversion;
         OutputDirectory = settings.OutputDirectory ?? string.Empty;
+        _suppressConcurrencySync = true;
+        try
+        {
+            MaxConcurrentTasks = Math.Clamp(settings.MaxConcurrentTasks, 1, 8);
+        }
+        finally
+        {
+            _suppressConcurrencySync = false;
+        }
         OutputDirectoryPlaceholder = SaveToSourceDirectory
             ? "保存在各个视频源文件同级目录 (保持子文件夹结构)"
             : "请输入或浏览自定义输出目录";
@@ -684,6 +822,7 @@ public partial class MainViewModel : ViewModelBase
             SaveToSourceDirectory = SaveToSourceDirectory,
             DeleteSourceAfterConversion = DeleteSourceAfterConversion,
             OutputDirectory = OutputDirectory,
+            MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 8),
             SambaServers = existing.SambaServers ?? new List<SambaServerConfig>()
         });
     }
@@ -730,6 +869,21 @@ public partial class MainViewModel : ViewModelBase
     }
 
     partial void OnDeleteSourceAfterConversionChanged(bool value) => SaveCurrentSettings();
+
+    partial void OnMaxConcurrentTasksChanged(int value)
+    {
+        int clamped = Math.Clamp(value, 1, 8);
+        if (clamped != value)
+        {
+            MaxConcurrentTasks = clamped;
+            return;
+        }
+
+        if (_suppressConcurrencySync) return;
+
+        SaveCurrentSettings();
+        _ = _backend.SetMaxConcurrentTasksAsync(clamped);
+    }
 
     partial void OnSelectedContainerChanged(ContainerFormat value)
     {
@@ -1492,6 +1646,7 @@ public partial class MainViewModel : ViewModelBase
         task.RemoveRequested -= OnTaskRemoveRequested;
         Tasks.Remove(task);
         OnPropertyChanged(nameof(HasTasks));
+        OnPropertyChanged(nameof(HasProcessedTasks));
         NotifyTotalSizesChanged();
     }
 
@@ -1530,6 +1685,9 @@ public partial class MainViewModel : ViewModelBase
             "Size" => SortAscending
                 ? Tasks.OrderBy(t => t.FileInfo.FileSizeBytes)
                 : Tasks.OrderByDescending(t => t.FileInfo.FileSizeBytes),
+            "Bitrate" => SortAscending
+                ? Tasks.OrderBy(t => t.FileInfo.EffectiveBitrateKbps)
+                : Tasks.OrderByDescending(t => t.FileInfo.EffectiveBitrateKbps),
             "OutputSize" => SortAscending
                 ? Tasks.OrderBy(t => t.HasOutputSize ? t.OutputSizeBytes : long.MaxValue)
                 : Tasks.OrderByDescending(t => t.HasOutputSize ? t.OutputSizeBytes : -1L),
@@ -1558,6 +1716,7 @@ public partial class MainViewModel : ViewModelBase
             "FileName" => "文件名",
             "SourcePath" => "路径",
             "Size" => "源文件大小",
+            "Bitrate" => "原始码率",
             "OutputSize" => "输出大小",
             "Resolution" => "分辨率/规格",
             "Progress" => "进度",
@@ -1588,7 +1747,8 @@ public partial class MainViewModel : ViewModelBase
             DeleteSourceAfterConversion = DeleteSourceAfterConversion,
             SaveToSourceDirectory = SaveToSourceDirectory,
             OutputDirectory = OutputDirectory,
-            TaskOrderIds = Tasks.Select(t => t.Id).ToList()
+            TaskOrderIds = Tasks.Select(t => t.Id).ToList(),
+            MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 8)
         });
     }
 
@@ -1603,6 +1763,27 @@ public partial class MainViewModel : ViewModelBase
 
     [RelayCommand]
     public Task ClearCompletedAsync() => _backend.ClearCompletedAsync();
+
+    [RelayCommand]
+    public void RequestClearAll()
+    {
+        if (Tasks.Count == 0) return;
+
+        ClearAllConfirmMessage = IsRunning
+            ? $"当前有任务正在转换中！确认清空列表将立即强行终止正在运行的 FFmpeg 转码进程并删除未完成的半成品，清空全部 {Tasks.Count} 个任务吗？（已完成文件和源文件不受影响）"
+            : $"确定要清空列表中的全部 {Tasks.Count} 个任务吗？（已完成的输出文件和源文件不会被删除）";
+        IsClearAllConfirmOpen = true;
+    }
+
+    [RelayCommand]
+    public void CancelClearAllConfirm() => IsClearAllConfirmOpen = false;
+
+    [RelayCommand]
+    public async Task ConfirmClearAllAsync()
+    {
+        IsClearAllConfirmOpen = false;
+        await _backend.ClearAllAsync();
+    }
 
     [RelayCommand]
     public Task ClearAllAsync() => _backend.ClearAllAsync();
@@ -1621,6 +1802,84 @@ public partial class MainViewModel : ViewModelBase
             _ = CancelAllAsync();
         }
         WindowController?.Close();
+    }
+
+    // ================= RUNTIME LOG VIEWER =================
+    [RelayCommand]
+    public async Task OpenLogViewerAsync()
+    {
+        IsLogViewerOpen = true;
+        await RefreshLogsAsync();
+    }
+
+    [RelayCommand]
+    public void CloseLogViewer() => IsLogViewerOpen = false;
+
+    [RelayCommand]
+    public async Task RefreshLogsAsync()
+    {
+        var logs = await _backend.GetLogsAsync();
+        SetLogs(logs);
+    }
+
+    [RelayCommand]
+    public async Task ClearLogsAsync()
+    {
+        await _backend.ClearLogsAsync();
+        var logs = await _backend.GetLogsAsync();
+        SetLogs(logs);
+    }
+
+    [RelayCommand]
+    public async Task DownloadLogsAsync()
+    {
+        if (CanDownloadLogs)
+        {
+            await _fileActions.OpenOrDownloadOutputAsync("__logs__", string.Empty);
+        }
+    }
+
+    private readonly object _logUiLock = new();
+
+    private void SetLogs(IReadOnlyList<LogEntryDto> logs)
+    {
+        lock (_logUiLock)
+        {
+            LogEntries = new ObservableCollection<LogEntryViewModel>(
+                logs.Reverse().Select(l => new LogEntryViewModel(l)));
+            RebuildFilteredLogsLocked();
+        }
+    }
+
+    private void AppendLog(LogEntryDto entry)
+    {
+        lock (_logUiLock)
+        {
+            LogEntries.Insert(0, new LogEntryViewModel(entry));
+            while (LogEntries.Count > 500)
+            {
+                LogEntries.RemoveAt(LogEntries.Count - 1);
+            }
+            RebuildFilteredLogsLocked();
+        }
+    }
+
+    private void RebuildFilteredLogs()
+    {
+        lock (_logUiLock)
+        {
+            RebuildFilteredLogsLocked();
+        }
+    }
+
+    private void RebuildFilteredLogsLocked()
+    {
+        LogErrorCount = LogEntries.Count(l => l.IsErrorOrWarning);
+        IEnumerable<LogEntryViewModel> view = ShowErrorsOnly
+            ? LogEntries.Where(l => l.IsErrorOrWarning)
+            : LogEntries;
+        FilteredLogEntries = new ObservableCollection<LogEntryViewModel>(view.ToList());
+        OnPropertyChanged(nameof(HasLogErrors));
     }
 
     public static string GetResolutionDescription(ResolutionPreset preset, int custom) => preset switch

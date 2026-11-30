@@ -67,6 +67,15 @@ public partial class TaskItemViewModel : ObservableObject
     [ObservableProperty]
     private long _outputSizeBytes;
 
+    [ObservableProperty]
+    private DateTimeOffset? _startedAt;
+
+    [ObservableProperty]
+    private DateTimeOffset? _completedAt;
+
+    [ObservableProperty]
+    private double _elapsedSeconds;
+
     partial void OnSourceDeletedChanged(bool value) => OnPropertyChanged(nameof(StatusBadgeText));
     partial void OnIsDarkThemeChanged(bool value) => OnPropertyChanged(nameof(StatusColorHex));
     partial void OnCanDownloadChanged(bool value)
@@ -80,6 +89,35 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(HasOutputSize));
         OnPropertyChanged(nameof(OutputSizeDisplay));
         OnPropertyChanged(nameof(OutputSizeTableText));
+    }
+
+    partial void OnStartedAtChanged(DateTimeOffset? value) => NotifyTimingChanged();
+    partial void OnCompletedAtChanged(DateTimeOffset? value) => NotifyTimingChanged();
+    partial void OnElapsedSecondsChanged(double value) => NotifyTimingChanged();
+
+    private void NotifyTimingChanged()
+    {
+        OnPropertyChanged(nameof(HasTiming));
+        OnPropertyChanged(nameof(StartedAtText));
+        OnPropertyChanged(nameof(CompletedAtText));
+        OnPropertyChanged(nameof(ElapsedTimeText));
+        OnPropertyChanged(nameof(TimingCompactText));
+    }
+
+    public bool HasTiming => StartedAt != null;
+    public string StartedAtText => StartedAt?.ToLocalTime().ToString("HH:mm:ss") ?? "--";
+    public string CompletedAtText => CompletedAt?.ToLocalTime().ToString("HH:mm:ss") ?? "--";
+    public string ElapsedTimeText => ElapsedSeconds <= 0 && StartedAt == null ? "--" : FormatElapsedSeconds(ElapsedSeconds);
+    public string TimingCompactText => StartedAt == null
+        ? string.Empty
+        : CompletedAt != null
+            ? $"开始 {StartedAtText} · 完成 {CompletedAtText} · 耗时 {ElapsedTimeText}"
+            : $"开始 {StartedAtText} · 已用 {ElapsedTimeText}";
+
+    public static string FormatElapsedSeconds(double seconds)
+    {
+        var ts = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return ts.TotalHours >= 1 ? ts.ToString(@"hh\:mm\:ss") : ts.ToString(@"mm\:ss");
     }
 
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
@@ -176,6 +214,9 @@ public partial class TaskItemViewModel : ObservableObject
         SourceDeleted = dto.SourceDeleted;
         CanDownload = dto.CanDownload;
         OutputSizeBytes = dto.OutputSizeBytes;
+        StartedAt = dto.StartedAt;
+        CompletedAt = dto.CompletedAt;
+        ElapsedSeconds = dto.ElapsedSeconds;
     }
 
     partial void OnStatusChanged(ConversionTaskStatus value)

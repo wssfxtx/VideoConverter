@@ -57,6 +57,9 @@ public class TranscodeTaskDto
     public bool CanDownload { get; set; }
     public bool IsUploadedSource { get; set; }
     public long OutputSizeBytes { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public double ElapsedSeconds { get; set; }
 }
 
 public class QueueSnapshotDto
@@ -69,7 +72,20 @@ public class QueueSnapshotDto
     public bool IsImporting { get; set; }
     public double ImportProgress { get; set; }
     public string ImportStatusText { get; set; } = string.Empty;
+    public DateTimeOffset? BatchStartedAt { get; set; }
+    public DateTimeOffset? BatchCompletedAt { get; set; }
+    public double BatchElapsedSeconds { get; set; }
+    public int MaxConcurrentTasks { get; set; } = 1;
     public List<TranscodeTaskDto> Tasks { get; set; } = new();
+}
+
+public class LogEntryDto
+{
+    public string Id { get; set; } = string.Empty;
+    public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.Now;
+    public string Level { get; set; } = "INFO";
+    public string Category { get; set; } = "System";
+    public string Message { get; set; } = string.Empty;
 }
 
 public class ServerDirectoryEntry
@@ -96,6 +112,12 @@ public class StartQueueRequest
     public bool SaveToSourceDirectory { get; set; } = true;
     public string? OutputDirectory { get; set; }
     public List<string>? TaskOrderIds { get; set; }
+    public int? MaxConcurrentTasks { get; set; }
+}
+
+public class SetConcurrencyRequest
+{
+    public int MaxConcurrentTasks { get; set; } = 1;
 }
 
 public class ReorderTasksRequest

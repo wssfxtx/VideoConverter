@@ -36,6 +36,7 @@ public interface ITranscodeBackend
     event Action<QueueSnapshotDto>? QueueSnapshotReceived;
     event Action<TranscodeTaskDto>? TaskUpdated;
     event Action<EngineStatusDto>? EngineStatusUpdated;
+    event Action<LogEntryDto>? LogAdded;
 
     Task<EngineStatusDto> GetEngineStatusAsync(CancellationToken ct = default);
     Task<EngineStatusDto> AutoDetectFFmpegAsync(CancellationToken ct = default);
@@ -59,9 +60,13 @@ public interface ITranscodeBackend
     Task ClearCompletedAsync(CancellationToken ct = default);
     Task ClearAllAsync(CancellationToken ct = default);
     Task CancelImportAsync(CancellationToken ct = default);
+    Task<QueueSnapshotDto> SetMaxConcurrentTasksAsync(int maxConcurrentTasks, CancellationToken ct = default);
     Task<QueueSnapshotDto> ReorderTasksAsync(IReadOnlyList<string> taskIds, CancellationToken ct = default);
     Task RefreshPendingTasksAsync(ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default);
     string? GetOutputDownloadUrl(string taskId);
+    Task<IReadOnlyList<LogEntryDto>> GetLogsAsync(CancellationToken ct = default);
+    Task ClearLogsAsync(CancellationToken ct = default);
+    string? GetLogsDownloadUrl();
 
     // Multi-server Samba / SMB2+3 share management & browsing
     Task<IReadOnlyList<SambaServerConfig>> GetSambaServersAsync(CancellationToken ct = default);

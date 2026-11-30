@@ -251,12 +251,36 @@ public class FFmpegService : IFFmpegService
                 info.Duration = new TimeSpan(0, h, m, s, ms);
             }
 
-            var videoMatch = Regex.Match(stderr, @"Stream\s+#\d+:\d+.*Video:\s*([a-zA-Z0-9_\-]+).*,\s*(\d{2,5})x(\d{2,5})");
-            if (videoMatch.Success)
+            var videoLineMatch = Regex.Match(stderr, @"Stream\s+#\d+:\d+.*Video:\s*([^\r\n]+)");
+            if (videoLineMatch.Success)
             {
-                info.VideoCodec = videoMatch.Groups[1].Value;
-                info.Width = int.Parse(videoMatch.Groups[2].Value);
-                info.Height = int.Parse(videoMatch.Groups[3].Value);
+                string videoLine = videoLineMatch.Groups[1].Value;
+                var videoMatch = Regex.Match(videoLine, @"^([a-zA-Z0-9_\-]+).*,\s*(\d{2,5})x(\d{2,5})");
+                if (videoMatch.Success)
+                {
+                    info.VideoCodec = videoMatch.Groups[1].Value;
+                    info.Width = int.Parse(videoMatch.Groups[2].Value);
+                    info.Height = int.Parse(videoMatch.Groups[3].Value);
+                }
+
+                var streamBrMatch = Regex.Match(videoLine, @",\s*(\d+)\s*kb/s");
+                if (streamBrMatch.Success && int.TryParse(streamBrMatch.Groups[1].Value, out int streamKbps))
+                {
+                    info.BitrateKbps = streamKbps;
+                }
+            }
+
+            if (info.BitrateKbps <= 0)
+            {
+                var totalBrMatch = Regex.Match(stderr, @"bitrate:\s*(\d+)\s*kb/s");
+                if (totalBrMatch.Success && int.TryParse(totalBrMatch.Groups[1].Value, out int totalKbps))
+                {
+                    info.BitrateKbps = totalKbps;
+                }
+                else if (info.FileSizeBytes > 0 && info.Duration.TotalSeconds > 0.1)
+                {
+                    info.BitrateKbps = (int)Math.Round(info.FileSizeBytes * 8.0 / info.Duration.TotalSeconds / 1000.0);
+                }
             }
 
             var fpsMatch = Regex.Match(stderr, @"(\d+(\.\d+)?)\s*fps");
