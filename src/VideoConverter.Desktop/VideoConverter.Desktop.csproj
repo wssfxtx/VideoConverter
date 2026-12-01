@@ -44,6 +44,7 @@
   <ItemGroup>
     <ProjectReference Include="..\VideoConverter.Core\VideoConverter.Core.csproj" />
     <ProjectReference Include="..\VideoConverter.Engine.Local\VideoConverter.Engine.Local.csproj" />
+    <ProjectReference Include="..\VideoConverter.RemoteClient\VideoConverter.RemoteClient.csproj" />
     <ProjectReference Include="..\VideoConverter.UI\VideoConverter.UI.csproj" />
   </ItemGroup>
 </Project>

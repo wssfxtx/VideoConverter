@@ -607,9 +607,12 @@ public partial class MainViewModel : ViewModelBase
             if (ActiveServerEndpoint != null && !string.IsNullOrWhiteSpace(ActiveServerEndpoint.Url))
             {
                 await switchable.SwitchBaseUrlAsync(ActiveServerEndpoint.Url);
+                OnPropertyChanged(nameof(Capabilities));
+                OnPropertyChanged(nameof(CanBrowseOutputDirectory));
                 OnPropertyChanged(nameof(CurrentServerDisplay));
+                OnPropertyChanged(nameof(IsLocalEngineActive));
             }
-            else
+            else if (!switchable.CanSwitchToLocal)
             {
                 IsServerManagerOpen = true;
                 ServerManagerStatus = "请先添加并保存服务器地址（例如 http://10.0.0.4:8080）";
@@ -1827,6 +1830,8 @@ public partial class MainViewModel : ViewModelBase
     private bool _isTestingServer;
 
     public bool HasServerEndpoints => ServerEndpoints.Count > 0;
+    public bool CanSwitchToLocal => _backend is IRemoteEndpointSwitchable s && s.CanSwitchToLocal;
+    public bool IsLocalEngineActive => _backend is IRemoteEndpointSwitchable s && s.CanSwitchToLocal && !s.HasConfiguredServer;
 
     public string CurrentServerDisplay
     {
@@ -1834,8 +1839,13 @@ public partial class MainViewModel : ViewModelBase
         {
             if (ActiveServerEndpoint != null && !string.IsNullOrWhiteSpace(ActiveServerEndpoint.DisplayTitle))
                 return ActiveServerEndpoint.DisplayTitle;
-            if (_backend is IRemoteEndpointSwitchable switchable && switchable.HasConfiguredServer)
-                return switchable.CurrentBaseUrl;
+            if (_backend is IRemoteEndpointSwitchable switchable)
+            {
+                if (switchable.HasConfiguredServer)
+                    return switchable.CurrentBaseUrl;
+                if (switchable.CanSwitchToLocal)
+                    return "本机引擎";
+            }
             return "未配置服务器";
         }
     }
@@ -1848,11 +1858,18 @@ public partial class MainViewModel : ViewModelBase
             var list = _serverEndpointStore.LoadEndpoints().ToList();
             ServerEndpoints = new ObservableCollection<ServerEndpointConfig>(list);
             string? activeId = _serverEndpointStore.GetActiveEndpointId();
-            ActiveServerEndpoint = list.FirstOrDefault(e => e.Id == activeId)
-                                   ?? list.FirstOrDefault(e => e.IsDefault)
-                                   ?? list.FirstOrDefault();
+            if (string.Equals(activeId, "__local__", StringComparison.Ordinal) && CanSwitchToLocal)
+            {
+                ActiveServerEndpoint = null;
+            }
+            else
+            {
+                ActiveServerEndpoint = list.FirstOrDefault(e => e.Id == activeId)
+                                       ?? (CanSwitchToLocal ? null : list.FirstOrDefault(e => e.IsDefault) ?? list.FirstOrDefault());
+            }
             OnPropertyChanged(nameof(HasServerEndpoints));
             OnPropertyChanged(nameof(CurrentServerDisplay));
+            OnPropertyChanged(nameof(IsLocalEngineActive));
         }
         catch { }
     }
@@ -1861,9 +1878,10 @@ public partial class MainViewModel : ViewModelBase
     {
         if (_serverEndpointStore == null) return;
         _serverEndpointStore.SaveEndpoints(ServerEndpoints.ToList());
-        _serverEndpointStore.SaveActiveEndpointId(ActiveServerEndpoint?.Id);
+        _serverEndpointStore.SaveActiveEndpointId(ActiveServerEndpoint?.Id ?? (CanSwitchToLocal ? "__local__" : null));
         OnPropertyChanged(nameof(HasServerEndpoints));
         OnPropertyChanged(nameof(CurrentServerDisplay));
+        OnPropertyChanged(nameof(IsLocalEngineActive));
     }
 
     [RelayCommand]
@@ -1990,6 +2008,9 @@ public partial class MainViewModel : ViewModelBase
             await switchable.SwitchBaseUrlAsync(endpoint.Url);
             ActiveServerEndpoint = endpoint;
             PersistServerEndpoints();
+            OnPropertyChanged(nameof(Capabilities));
+            OnPropertyChanged(nameof(CanBrowseOutputDirectory));
+            OnPropertyChanged(nameof(IsLocalEngineActive));
             await InitializeAsync();
             ServerManagerStatus = $"已连接：{endpoint.DisplayTitle}";
             IsServerManagerOpen = false;
@@ -1998,6 +2019,36 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception ex)
         {
             ServerManagerStatus = $"切换连接失败：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingServer = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task SwitchToLocalEngineAsync()
+    {
+        if (_backend is not IRemoteEndpointSwitchable switchable || !switchable.CanSwitchToLocal) return;
+
+        IsTestingServer = true;
+        ServerManagerStatus = "正在切换回本机引擎...";
+        try
+        {
+            await switchable.SwitchToLocalAsync();
+            ActiveServerEndpoint = null;
+            PersistServerEndpoints();
+            OnPropertyChanged(nameof(Capabilities));
+            OnPropertyChanged(nameof(CanBrowseOutputDirectory));
+            OnPropertyChanged(nameof(IsLocalEngineActive));
+            await InitializeAsync();
+            ServerManagerStatus = "已切换至本机引擎";
+            IsServerManagerOpen = false;
+            StatusSummary = "当前模式：本机引擎";
+        }
+        catch (Exception ex)
+        {
+            ServerManagerStatus = $"切换本机引擎失败：{ex.Message}";
         }
         finally
         {

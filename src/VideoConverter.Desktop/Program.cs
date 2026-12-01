@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -38,11 +39,12 @@ sealed class Program
                 SupportsDownloadOutput = false,
                 SupportsWindowChrome = true,
                 SupportsSamba = true,
+                SupportsServerSwitch = true,
                 PlatformLabel = RuntimeInformation.OSDescription
             };
 
             var fileDiscovery = new FileDiscoveryService();
-            var backend = new LocalTranscodeBackend(
+            var localBackend = new LocalTranscodeBackend(
                 new HardwareDetectionService(),
                 new FFmpegService(resolution),
                 fileDiscovery,
@@ -52,8 +54,26 @@ sealed class Program
                 sambaService: new SambaService(fileDiscovery),
                 settingsService: settingsService);
 
-            var fileActions = new DesktopPlatformFileActions(() => mainWindow);
-            return new MainViewModel(backend, fileActions, settingsService);
+            var endpointStore = new DesktopServerEndpointStore();
+            var endpoints = endpointStore.LoadEndpoints();
+            string? activeId = endpointStore.GetActiveEndpointId();
+            string? initialRemoteUrl = string.Equals(activeId, "__local__", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(activeId)
+                ? null
+                : endpoints.FirstOrDefault(e => e.Id == activeId)?.Url;
+
+            var hybridBackend = new DesktopHybridTranscodeBackend(localBackend, initialRemoteUrl);
+            var fileActions = new DesktopPlatformFileActions(
+                () => mainWindow,
+                () => hybridBackend,
+                () => hybridBackend.IsRemoteMode);
+
+            return new MainViewModel(
+                hybridBackend,
+                fileActions,
+                settingsService,
+                themeService: null,
+                autoInitialize: true,
+                serverEndpointStore: endpointStore);
         };
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);

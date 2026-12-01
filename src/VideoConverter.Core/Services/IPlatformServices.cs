@@ -32,7 +32,9 @@ public interface IRemoteEndpointSwitchable
 {
     string CurrentBaseUrl { get; }
     bool HasConfiguredServer { get; }
+    bool CanSwitchToLocal => false;
     Task SwitchBaseUrlAsync(string baseUrl, CancellationToken ct = default);
+    Task SwitchToLocalAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<EngineStatusDto> TestEndpointAsync(string baseUrl, CancellationToken ct = default);
 }
 

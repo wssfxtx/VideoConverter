@@ -3,20 +3,90 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using VideoConverter.Models;
 using VideoConverter.Services;
 
 namespace VideoConverter.Desktop.Services;
 
+public sealed class DesktopServerEndpointStore : IServerEndpointStore
+{
+    private readonly string _storePath;
+
+    public DesktopServerEndpointStore()
+    {
+        string dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "VideoConverter");
+        Directory.CreateDirectory(dir);
+        _storePath = Path.Combine(dir, "desktop_servers.json");
+    }
+
+    private ServerEndpointStoreData LoadStore()
+    {
+        try
+        {
+            if (File.Exists(_storePath))
+            {
+                string json = File.ReadAllText(_storePath);
+                if (!string.IsNullOrWhiteSpace(json))
+                {
+                    return JsonSerializer.Deserialize(json, VideoConverterJsonContext.Default.ServerEndpointStoreData)
+                           ?? new ServerEndpointStoreData();
+                }
+            }
+        }
+        catch { }
+
+        return new ServerEndpointStoreData();
+    }
+
+    private void SaveStore(ServerEndpointStoreData data)
+    {
+        try
+        {
+            string json = JsonSerializer.Serialize(data, VideoConverterJsonContext.Default.ServerEndpointStoreData);
+            File.WriteAllText(_storePath, json);
+        }
+        catch { }
+    }
+
+    public IReadOnlyList<ServerEndpointConfig> LoadEndpoints() => LoadStore().Endpoints;
+
+    public void SaveEndpoints(IReadOnlyList<ServerEndpointConfig> endpoints)
+    {
+        var data = LoadStore();
+        data.Endpoints = endpoints.ToList();
+        SaveStore(data);
+    }
+
+    public string? GetActiveEndpointId() => LoadStore().ActiveEndpointId;
+
+    public void SaveActiveEndpointId(string? id)
+    {
+        var data = LoadStore();
+        data.ActiveEndpointId = id;
+        SaveStore(data);
+    }
+}
+
 public sealed class DesktopPlatformFileActions : IPlatformFileActions
 {
     private readonly Func<Window?> _windowAccessor;
+    private readonly Func<ITranscodeBackend?>? _backendAccessor;
+    private readonly Func<bool>? _isRemoteAccessor;
 
-    public DesktopPlatformFileActions(Func<Window?> windowAccessor)
+    public DesktopPlatformFileActions(
+        Func<Window?> windowAccessor,
+        Func<ITranscodeBackend?>? backendAccessor = null,
+        Func<bool>? isRemoteAccessor = null)
     {
         _windowAccessor = windowAccessor;
+        _backendAccessor = backendAccessor;
+        _isRemoteAccessor = isRemoteAccessor;
     }
 
     public async Task<IReadOnlyList<PickedInputFile>> PickVideoFilesAsync()
@@ -41,11 +111,18 @@ public sealed class DesktopPlatformFileActions : IPlatformFileActions
         if (files == null || files.Count == 0) return Array.Empty<PickedInputFile>();
 
         return files
-            .Select(f => new PickedInputFile
+            .Select(f =>
             {
-                FileName = f.Name,
-                LocalPath = f.Path.LocalPath,
-                OpenReadAsync = async _ => await f.OpenReadAsync()
+                string localPath = f.Path.LocalPath;
+                long size = 0;
+                try { if (File.Exists(localPath)) size = new FileInfo(localPath).Length; } catch { }
+                return new PickedInputFile
+                {
+                    FileName = f.Name,
+                    LocalPath = localPath,
+                    SizeBytes = size,
+                    OpenReadAsync = async _ => await f.OpenReadAsync()
+                };
             })
             .Where(x => !string.IsNullOrEmpty(x.LocalPath))
             .ToList();
@@ -103,6 +180,18 @@ public sealed class DesktopPlatformFileActions : IPlatformFileActions
     {
         try
         {
+            if (_isRemoteAccessor?.Invoke() == true && _backendAccessor?.Invoke() is { } backend)
+            {
+                string? url = taskId == "__logs__"
+                    ? backend.GetLogsDownloadUrl()
+                    : backend.GetOutputDownloadUrl(taskId);
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                return Task.CompletedTask;
+            }
+
             if (OperatingSystem.IsWindows())
             {
                 if (File.Exists(outputPath))
