@@ -6,10 +6,11 @@
         x:DataType="vm:MainViewModel"
         Title="APEX VIDEO TRANSLATOR"
         Width="1200" Height="800"
-        MinWidth="960" MinHeight="640"
+        MinWidth="380" MinHeight="520"
+        CanResize="True"
         WindowStartupLocation="CenterScreen"
-        WindowDecorations="None"
-        Background="Transparent"
+        WindowDecorations="BorderOnly"
+        Background="{DynamicResource WindowBgBrush}"
         DragDrop.AllowDrop="True">
     <views:MainView />
 </Window>

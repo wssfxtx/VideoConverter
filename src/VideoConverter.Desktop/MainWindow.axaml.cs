@@ -14,6 +14,13 @@ public partial class MainWindow : Window, IWindowController
         InitializeComponent();
         AddHandler(DragDrop.DropEvent, OnDrop);
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty || e.Property == OffScreenMarginProperty)
+            {
+                Padding = WindowState == WindowState.Maximized ? OffScreenMargin : default;
+            }
+        };
     }
 
     public MainWindow(MainViewModel viewModel) : this()
