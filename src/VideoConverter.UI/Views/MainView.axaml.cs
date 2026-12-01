@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using VideoConverter.ViewModels;
 
@@ -12,12 +13,40 @@ public partial class MainView : UserControl
 {
     private double _lastLayoutWidth = -1;
     private double _lastLayoutHeight = -1;
+    private MainViewModel? _subscribedVm;
 
     public MainView()
     {
         InitializeComponent();
         SizeChanged += OnMainViewSizeChanged;
         LayoutUpdated += OnMainViewLayoutUpdated;
+        DataContextChanged += OnMainViewDataContextChanged;
+    }
+
+    private void OnMainViewDataContextChanged(object? sender, EventArgs e)
+    {
+        if (_subscribedVm != null)
+        {
+            _subscribedVm.ActiveProcessingTaskChanged -= OnActiveProcessingTaskChanged;
+            _subscribedVm = null;
+        }
+
+        if (DataContext is MainViewModel vm)
+        {
+            _subscribedVm = vm;
+            vm.ActiveProcessingTaskChanged += OnActiveProcessingTaskChanged;
+        }
+    }
+
+    private void OnActiveProcessingTaskChanged(TaskItemViewModel task)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (TaskQueueListBox.IsVisible)
+            {
+                TaskQueueListBox.ScrollIntoView(task);
+            }
+        }, DispatcherPriority.Background);
     }
 
     private void OnMainViewSizeChanged(object? sender, SizeChangedEventArgs e)

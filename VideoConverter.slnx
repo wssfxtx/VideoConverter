@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/VideoConverter.Android/VideoConverter.Android.csproj" />
     <Project Path="src/VideoConverter.Core/VideoConverter.Core.csproj" />
     <Project Path="src/VideoConverter.Engine.Local/VideoConverter.Engine.Local.csproj" />
     <Project Path="src/VideoConverter.UI/VideoConverter.UI.csproj" />

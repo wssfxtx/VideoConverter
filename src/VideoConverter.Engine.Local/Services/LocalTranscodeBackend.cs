@@ -60,7 +60,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private DateTimeOffset? _batchStartedAt;
     private DateTimeOffset? _batchCompletedAt;
     private double _batchElapsedSeconds;
+    private double _priorBatchElapsedSeconds;
     private Stopwatch? _batchSw;
+    private StartQueueRequest? _lastStartRequest;
+    private bool _wasRunningOnStartup;
+    private volatile bool _isShuttingDown;
 
     public PlatformCapabilities Capabilities { get; }
 
@@ -876,13 +880,18 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
         _isRunning = true;
         _isAllPaused = false;
-        _batchStartedAt = DateTimeOffset.Now;
+        _lastStartRequest = request;
+        if (_priorBatchElapsedSeconds <= 0)
+        {
+            _batchStartedAt = DateTimeOffset.Now;
+            _batchElapsedSeconds = 0;
+        }
         _batchCompletedAt = null;
-        _batchElapsedSeconds = 0;
         _batchSw = Stopwatch.StartNew();
         _queueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         WriteLog("INFO", "Queue", $"开始批量转码: 共 {eligibleCount} 个待处理任务 | 同时处理数: {Volatile.Read(ref _maxConcurrentTasks)}");
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        PersistQueueStateSync(wasRunningOverride: true);
 
         var activeWorkers = new List<Task>();
         try
@@ -923,19 +932,24 @@ public class LocalTranscodeBackend : ITranscodeBackend
         }
         finally
         {
-            _isRunning = false;
-            if (_batchStartedAt != null)
+            if (!_isShuttingDown)
             {
-                _batchCompletedAt = DateTimeOffset.Now;
+                _isRunning = false;
+                if (_batchStartedAt != null)
+                {
+                    _batchCompletedAt = DateTimeOffset.Now;
+                }
+                if (_batchSw != null)
+                {
+                    _batchElapsedSeconds = _priorBatchElapsedSeconds + _batchSw.Elapsed.TotalSeconds;
+                    _batchSw = null;
+                }
+                _priorBatchElapsedSeconds = 0;
+                WriteLog("INFO", "Queue", $"批量队列结束 | {_statusSummary} | 总耗时: {TimeSpan.FromSeconds(_batchElapsedSeconds):hh\\:mm\\:ss}");
+                UpdateSummaryText();
+                QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                PersistQueueStateSync(wasRunningOverride: false);
             }
-            if (_batchSw != null)
-            {
-                _batchElapsedSeconds = _batchSw.Elapsed.TotalSeconds;
-                _batchSw = null;
-            }
-            WriteLog("INFO", "Queue", $"批量队列结束 | {_statusSummary} | 总耗时: {TimeSpan.FromSeconds(_batchElapsedSeconds):hh\\:mm\\:ss}");
-            UpdateSummaryText();
-            QueueSnapshotReceived?.Invoke(BuildSnapshot());
         }
     }
 
@@ -1423,8 +1437,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
         _batchStartedAt = null;
         _batchCompletedAt = null;
         _batchElapsedSeconds = 0;
+        _priorBatchElapsedSeconds = 0;
+        _lastStartRequest = null;
         UpdateSummaryText();
         QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        PersistQueueStateSync(wasRunningOverride: false);
     }
 
     public Task CancelImportAsync(CancellationToken ct = default)
@@ -1720,7 +1737,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         lock (_tasksLock)
         {
             double batchElapsed = _isRunning && _batchSw != null
-                ? _batchSw.Elapsed.TotalSeconds
+                ? _priorBatchElapsedSeconds + _batchSw.Elapsed.TotalSeconds
                 : _batchElapsedSeconds;
 
             var snapshot = new QueueSnapshotDto
@@ -1743,9 +1760,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
             var utf8 = JsonSerializer.SerializeToUtf8Bytes(snapshot, VideoConverterJsonContext.Default.QueueSnapshotDto);
             Volatile.Write(ref _cachedQueueSnapshotBytes, utf8);
             Interlocked.Exchange(ref _cachedQueueSnapshotTicks, Environment.TickCount64);
-            if (_enableQueuePersistence && !_isImporting)
+            if (_enableQueuePersistence && !_isImporting && !_isShuttingDown)
             {
-                SchedulePersistQueueState(utf8);
+                SchedulePersistQueueState(snapshot);
             }
             return snapshot;
         }
@@ -2019,7 +2036,23 @@ public class LocalTranscodeBackend : ITranscodeBackend
             {
                 if (!File.Exists(_queueStatePath)) return;
                 byte[] jsonBytes = File.ReadAllBytes(_queueStatePath);
-                var saved = JsonSerializer.Deserialize(jsonBytes, VideoConverterJsonContext.Default.QueueSnapshotDto);
+
+                QueueSnapshotDto? saved = null;
+                bool wasRunning = false;
+                StartQueueRequest? lastReq = null;
+
+                var persisted = JsonSerializer.Deserialize(jsonBytes, VideoConverterJsonContext.Default.PersistedQueueState);
+                if (persisted?.Snapshot?.Tasks != null && persisted.Snapshot.Tasks.Count > 0)
+                {
+                    saved = persisted.Snapshot;
+                    wasRunning = persisted.WasRunning;
+                    lastReq = persisted.LastStartRequest;
+                }
+                else
+                {
+                    saved = JsonSerializer.Deserialize(jsonBytes, VideoConverterJsonContext.Default.QueueSnapshotDto);
+                }
+
                 if (saved?.Tasks == null || saved.Tasks.Count == 0) return;
 
                 lock (_tasksLock)
@@ -2047,6 +2080,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     _batchStartedAt = saved.BatchStartedAt;
                     _batchCompletedAt = saved.BatchCompletedAt;
                     _batchElapsedSeconds = saved.BatchElapsedSeconds;
+                    _priorBatchElapsedSeconds = wasRunning ? saved.BatchElapsedSeconds : 0;
+                    _lastStartRequest = lastReq;
+                    _wasRunningOnStartup = wasRunning && lastReq != null && _tasks.Any(t => t.Status == ConversionTaskStatus.Ready);
                 }
                 UpdateSummaryText();
             }
@@ -2054,7 +2090,105 @@ public class LocalTranscodeBackend : ITranscodeBackend
         }
     }
 
-    private void SchedulePersistQueueState(byte[] utf8Bytes)
+    public void PrepareForShutdown()
+    {
+        _isShuttingDown = true;
+        if (_enableQueuePersistence)
+        {
+            PersistQueueStateSync(wasRunningOverride: _isRunning);
+        }
+        try { _queueCts?.Cancel(); } catch { }
+        foreach (var proc in _activeProcesses.Values)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    public async Task ResumeInterruptedQueueIfNeededAsync()
+    {
+        if (!_wasRunningOnStartup || _lastStartRequest == null || _isRunning) return;
+        _wasRunningOnStartup = false;
+        var req = _lastStartRequest;
+        WriteLog("INFO", "Queue", "检测到上次重启前有未完成的转码队列，正在自动恢复转换...");
+        await StartAllAsync(req);
+    }
+
+    private PersistedQueueState BuildPersistedState(QueueSnapshotDto? snapshotOverride = null, bool? wasRunningOverride = null)
+    {
+        QueueSnapshotDto snap;
+        lock (_tasksLock)
+        {
+            double batchElapsed = _isRunning && _batchSw != null
+                ? _priorBatchElapsedSeconds + _batchSw.Elapsed.TotalSeconds
+                : _batchElapsedSeconds;
+
+            snap = snapshotOverride ?? new QueueSnapshotDto
+            {
+                IsRunning = _isRunning,
+                IsAllPaused = _isAllPaused,
+                GlobalProgress = _globalProgress,
+                GlobalSpeed = _globalSpeed,
+                StatusSummary = _statusSummary,
+                BatchStartedAt = _batchStartedAt,
+                BatchCompletedAt = _batchCompletedAt,
+                BatchElapsedSeconds = batchElapsed,
+                MaxConcurrentTasks = Volatile.Read(ref _maxConcurrentTasks),
+                Tasks = _tasks.Select(t =>
+                {
+                    var clone = CloneTask(t);
+                    if (_isShuttingDown && (clone.Status == ConversionTaskStatus.Processing || clone.Status == ConversionTaskStatus.Paused))
+                    {
+                        clone.Status = ConversionTaskStatus.Ready;
+                        clone.Progress = 0;
+                        clone.Speed = "0.0x";
+                        clone.Fps = 0;
+                        clone.Eta = "--:--";
+                    }
+                    return clone;
+                }).ToList()
+            };
+        }
+
+        return new PersistedQueueState
+        {
+            Snapshot = snap,
+            WasRunning = wasRunningOverride ?? _isRunning,
+            LastStartRequest = _lastStartRequest
+        };
+    }
+
+    private void PersistQueueStateSync(bool? wasRunningOverride = null)
+    {
+        if (!_enableQueuePersistence) return;
+        try
+        {
+            var state = BuildPersistedState(wasRunningOverride: wasRunningOverride);
+            byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(state, VideoConverterJsonContext.Default.PersistedQueueState);
+            WriteQueueStateBytes(utf8);
+        }
+        catch { }
+    }
+
+    private void WriteQueueStateBytes(byte[] utf8Bytes)
+    {
+        lock (_queuePersistIoLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_queueStatePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                string tmp = _queueStatePath + ".tmp";
+                File.WriteAllBytes(tmp, utf8Bytes);
+                File.Move(tmp, _queueStatePath, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    private void SchedulePersistQueueState(QueueSnapshotDto snapshot)
     {
         long nowTicks = Environment.TickCount64;
         long prevTicks = Interlocked.Read(ref _lastQueuePersistTicks);
@@ -2064,23 +2198,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
         }
         Interlocked.Exchange(ref _lastQueuePersistTicks, nowTicks);
 
-        _ = Task.Run(() =>
-        {
-            lock (_queuePersistIoLock)
-            {
-                try
-                {
-                    string? dir = Path.GetDirectoryName(_queueStatePath);
-                    if (!string.IsNullOrEmpty(dir))
-                    {
-                        Directory.CreateDirectory(dir);
-                    }
-                    string tmp = _queueStatePath + ".tmp";
-                    File.WriteAllBytes(tmp, utf8Bytes);
-                    File.Move(tmp, _queueStatePath, overwrite: true);
-                }
-                catch { }
-            }
-        });
+        var state = BuildPersistedState(snapshotOverride: snapshot);
+        byte[] utf8Bytes = JsonSerializer.SerializeToUtf8Bytes(state, VideoConverterJsonContext.Default.PersistedQueueState);
+        _ = Task.Run(() => WriteQueueStateBytes(utf8Bytes));
     }
 }

@@ -108,6 +108,13 @@ public class QueueSnapshotDto
     public List<TranscodeTaskDto> Tasks { get; set; } = new();
 }
 
+public class PersistedQueueState
+{
+    public QueueSnapshotDto Snapshot { get; set; } = new();
+    public bool WasRunning { get; set; }
+    public StartQueueRequest? LastStartRequest { get; set; }
+}
+
 public class LogEntryDto
 {
     public string Id { get; set; } = string.Empty;

@@ -1865,4 +1865,51 @@ public class ServiceTests
         Assert.Equal("http://10.0.0.4:8080", backend.CurrentBaseUrl);
         Assert.Equal("http://10.0.0.4:8080/api/tasks/abc/download", backend.GetOutputDownloadUrl("abc"));
     }
+
+    [Fact]
+    public async Task LocalTranscodeBackend_QueuePersistence_RestoresTasksAndProgressAcrossRestart()
+    {
+        string tempCacheDir = Path.Combine(Path.GetTempPath(), $"vc_qpersist_{Guid.NewGuid():N}");
+        string sampleInput = ResolveSampleVideoPath();
+        Directory.CreateDirectory(tempCacheDir);
+        try
+        {
+            var backend1 = new LocalTranscodeBackend(
+                new HardwareDetectionService(),
+                new FFmpegService(new ResolutionService()),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                allowedMediaRoots: new[] { Path.GetDirectoryName(sampleInput)! },
+                enableQueuePersistence: true,
+                cacheDirectoryOverride: tempCacheDir);
+
+            await backend1.AddServerPathsAsync(
+                new[] { sampleInput },
+                new ConversionProfile { Codec = VideoCodecType.HEVC, Container = ContainerFormat.MP4 },
+                saveToSource: true,
+                outputDir: null);
+
+            backend1.PrepareForShutdown();
+
+            var backend2 = new LocalTranscodeBackend(
+                new HardwareDetectionService(),
+                new FFmpegService(new ResolutionService()),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                allowedMediaRoots: new[] { Path.GetDirectoryName(sampleInput)! },
+                enableQueuePersistence: true,
+                cacheDirectoryOverride: tempCacheDir);
+
+            var restored = await backend2.GetQueueSnapshotAsync();
+            Assert.Single(restored.Tasks);
+            Assert.Equal(Path.GetFileName(sampleInput), restored.Tasks[0].FileName);
+            Assert.Equal(ConversionTaskStatus.Ready, restored.Tasks[0].Status);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempCacheDir)) Directory.Delete(tempCacheDir, recursive: true); } catch { }
+        }
+    }
 }

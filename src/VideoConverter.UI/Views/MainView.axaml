@@ -634,7 +634,7 @@
                         <!-- Table Body Rows (Virtualized ListBox for instant large-queue rendering) -->
                         <Border Grid.Row="1" Background="{DynamicResource TaskCardBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1,0,1,1">
                             <Grid>
-                                <ListBox ItemsSource="{Binding FilteredTasks}" IsVisible="{Binding HasFilteredTasks}" Classes="virtual-table-list" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.IsScrollInertiaEnabled="True">
+                                <ListBox x:Name="TaskQueueListBox" ItemsSource="{Binding FilteredTasks}" IsVisible="{Binding HasFilteredTasks}" Classes="virtual-table-list" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.IsScrollInertiaEnabled="True">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate DataType="vm:TaskItemViewModel">
                                             <Border BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="8,8">

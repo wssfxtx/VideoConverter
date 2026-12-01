@@ -816,6 +816,26 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasProcessedTasks));
         SyncTaskSelectionState();
         NotifyTotalSizesChanged();
+        NotifyActiveProcessingTaskIfChanged();
+    }
+
+    public event Action<TaskItemViewModel>? ActiveProcessingTaskChanged;
+    private string? _lastAutoScrolledTaskId;
+
+    private void NotifyActiveProcessingTaskIfChanged()
+    {
+        if (!IsRunning)
+        {
+            _lastAutoScrolledTaskId = null;
+            return;
+        }
+
+        var active = FilteredTasks.FirstOrDefault(t => t.Status == ConversionTaskStatus.Processing);
+        if (active != null && !string.Equals(active.Id, _lastAutoScrolledTaskId, StringComparison.Ordinal))
+        {
+            _lastAutoScrolledTaskId = active.Id;
+            ActiveProcessingTaskChanged?.Invoke(active);
+        }
     }
 
     private static bool MatchesStatusFilter(TaskItemViewModel task, string filter) => filter switch
@@ -867,6 +887,10 @@ public partial class MainViewModel : ViewModelBase
             {
                 RebuildFilteredTasks();
                 SyncTaskSelectionState();
+            }
+            if (dto.Status == ConversionTaskStatus.Processing)
+            {
+                NotifyActiveProcessingTaskIfChanged();
             }
         }
     }

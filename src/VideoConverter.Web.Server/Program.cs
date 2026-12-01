@@ -12,12 +12,31 @@ using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using VideoConverter.Models;
 using VideoConverter.Services;
 using VideoConverter.Web.Server.Hubs;
 using VideoConverter.Web.Server.Services;
 
-var builder = WebApplication.CreateBuilder(args);
+if (WindowsServiceHelpers.IsWindowsService())
+{
+    Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+    if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("VIDEOCONVERTER_CONFIG_DIR")))
+    {
+        Environment.SetEnvironmentVariable("VIDEOCONVERTER_CONFIG_DIR", Path.Combine(AppContext.BaseDirectory, "config"));
+    }
+}
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = WindowsServiceHelpers.IsWindowsService() ? AppContext.BaseDirectory : null
+});
+builder.Host.UseWindowsService(options =>
+{
+    options.ServiceName = "ApexVideoConverter";
+});
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -431,6 +450,24 @@ if (File.Exists(Path.Combine(webRootPath, "index.html")))
 {
     app.MapFallbackToFile("index.html");
 }
+
+var localBackend = app.Services.GetRequiredService<LocalTranscodeBackend>();
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    _ = System.Threading.Tasks.Task.Run(async () =>
+    {
+        try
+        {
+            await localBackend.AutoDetectFFmpegAsync();
+            await localBackend.ResumeInterruptedQueueIfNeededAsync();
+        }
+        catch { }
+    });
+});
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    localBackend.PrepareForShutdown();
+});
 
 app.Run();
 
