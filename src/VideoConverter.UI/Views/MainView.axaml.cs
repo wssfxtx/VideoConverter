@@ -1,5 +1,8 @@
+using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.VisualTree;
 using VideoConverter.ViewModels;
 
@@ -7,9 +10,211 @@ namespace VideoConverter.Views;
 
 public partial class MainView : UserControl
 {
+    private double _lastLayoutWidth = -1;
+    private double _lastLayoutHeight = -1;
+
     public MainView()
     {
         InitializeComponent();
+        SizeChanged += OnMainViewSizeChanged;
+        LayoutUpdated += OnMainViewLayoutUpdated;
+    }
+
+    private void OnMainViewSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
+    }
+
+    private void OnMainViewLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (Bounds.Width > 0 && Bounds.Height > 0)
+        {
+            UpdateQueueHostHeight(Bounds.Width, Bounds.Height);
+        }
+    }
+
+    private void ApplyResponsiveLayout(double width, double height)
+    {
+        if (width <= 0 || height <= 0) return;
+
+        bool widthTierChanged =
+            (_lastLayoutWidth < 0) ||
+            (_lastLayoutWidth >= 1060) != (width >= 1060) ||
+            (_lastLayoutWidth >= 960) != (width >= 960) ||
+            (_lastLayoutWidth >= 820) != (width >= 820) ||
+            (_lastLayoutWidth >= 680) != (width >= 680);
+
+        if (widthTierChanged)
+        {
+            // 1. TitleBar responsiveness
+            TitlePlatformBadge.IsVisible = width >= 920;
+            TitleHudBorder.IsVisible = width >= 720;
+            TitleBrandText.FontSize = width < 520 ? 11 : 13;
+
+            // 2. Configuration Deck cards: 4x1 (>=1060), 2x2 (680..1059), 1x4 (<680 mobile)
+            ConfigDeckGrid.RowDefinitions.Clear();
+            ConfigDeckGrid.ColumnDefinitions.Clear();
+
+            if (width >= 1060)
+            {
+                ConfigDeckGrid.ColumnDefinitions = new ColumnDefinitions("*,*,*,*");
+                ConfigDeckGrid.RowDefinitions = new RowDefinitions("Auto");
+                SetCardPlacement(Card1Border, 0, 0, new Thickness(0, 0, 6, 0));
+                SetCardPlacement(Card2Border, 1, 0, new Thickness(6, 0, 6, 0));
+                SetCardPlacement(Card3Border, 2, 0, new Thickness(6, 0, 6, 0));
+                SetCardPlacement(Card4Border, 3, 0, new Thickness(6, 0, 0, 0));
+            }
+            else if (width >= 680)
+            {
+                ConfigDeckGrid.ColumnDefinitions = new ColumnDefinitions("*,*");
+                ConfigDeckGrid.RowDefinitions = new RowDefinitions("Auto,Auto");
+                SetCardPlacement(Card1Border, 0, 0, new Thickness(0, 0, 6, 6));
+                SetCardPlacement(Card2Border, 1, 0, new Thickness(6, 0, 0, 6));
+                SetCardPlacement(Card3Border, 0, 1, new Thickness(0, 6, 6, 0));
+                SetCardPlacement(Card4Border, 1, 1, new Thickness(6, 6, 0, 0));
+            }
+            else
+            {
+                ConfigDeckGrid.ColumnDefinitions = new ColumnDefinitions("*");
+                ConfigDeckGrid.RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto");
+                SetCardPlacement(Card1Border, 0, 0, new Thickness(0, 0, 0, 6));
+                SetCardPlacement(Card2Border, 0, 1, new Thickness(0, 0, 0, 6));
+                SetCardPlacement(Card3Border, 0, 2, new Thickness(0, 0, 0, 6));
+                SetCardPlacement(Card4Border, 0, 3, new Thickness(0));
+            }
+
+            // 3. Action Toolbar stacking on <960px
+            if (width >= 960)
+            {
+                ToolbarRow0Grid.ColumnDefinitions = new ColumnDefinitions("*,Auto");
+                ToolbarRow0Grid.RowDefinitions = new RowDefinitions("Auto");
+                ToolbarRow0Grid.RowSpacing = 0;
+                Grid.SetColumn(ToolbarImportPanel, 0);
+                Grid.SetRow(ToolbarImportPanel, 0);
+                ToolbarImportPanel.Margin = new Thickness(0, 0, 12, 0);
+                Grid.SetColumn(ToolbarActionsPanel, 1);
+                Grid.SetRow(ToolbarActionsPanel, 0);
+                ToolbarActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+
+                ToolbarRow1Grid.ColumnDefinitions = new ColumnDefinitions("*,Auto");
+                ToolbarRow1Grid.RowDefinitions = new RowDefinitions("Auto");
+                ToolbarRow1Grid.RowSpacing = 0;
+                Grid.SetColumn(ToolbarOutputGrid, 0);
+                Grid.SetRow(ToolbarOutputGrid, 0);
+                ToolbarOutputGrid.Margin = new Thickness(0, 0, 16, 0);
+                Grid.SetColumn(ToolbarOptionsPanel, 1);
+                Grid.SetRow(ToolbarOptionsPanel, 0);
+            }
+            else
+            {
+                ToolbarRow0Grid.ColumnDefinitions = new ColumnDefinitions("*");
+                ToolbarRow0Grid.RowDefinitions = new RowDefinitions("Auto,Auto");
+                ToolbarRow0Grid.RowSpacing = 8;
+                Grid.SetColumn(ToolbarImportPanel, 0);
+                Grid.SetRow(ToolbarImportPanel, 0);
+                ToolbarImportPanel.Margin = new Thickness(0);
+                Grid.SetColumn(ToolbarActionsPanel, 0);
+                Grid.SetRow(ToolbarActionsPanel, 1);
+                ToolbarActionsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+
+                ToolbarRow1Grid.ColumnDefinitions = new ColumnDefinitions("*");
+                ToolbarRow1Grid.RowDefinitions = new RowDefinitions("Auto,Auto");
+                ToolbarRow1Grid.RowSpacing = 8;
+                Grid.SetColumn(ToolbarOutputGrid, 0);
+                Grid.SetRow(ToolbarOutputGrid, 0);
+                ToolbarOutputGrid.Margin = new Thickness(0);
+                Grid.SetColumn(ToolbarOptionsPanel, 0);
+                Grid.SetRow(ToolbarOptionsPanel, 1);
+            }
+
+            // 4. Queue top bar stacking on <820px
+            if (width >= 820)
+            {
+                QueueTopBarGrid.ColumnDefinitions = new ColumnDefinitions("*,Auto");
+                QueueTopBarGrid.RowDefinitions = new RowDefinitions("Auto");
+                QueueTopBarGrid.RowSpacing = 0;
+                Grid.SetColumn(QueueSortHintPanel, 0);
+                Grid.SetRow(QueueSortHintPanel, 0);
+                Grid.SetColumn(QueueSelectionPanel, 1);
+                Grid.SetRow(QueueSelectionPanel, 0);
+            }
+            else
+            {
+                QueueTopBarGrid.ColumnDefinitions = new ColumnDefinitions("*");
+                QueueTopBarGrid.RowDefinitions = new RowDefinitions("Auto,Auto");
+                QueueTopBarGrid.RowSpacing = 6;
+                Grid.SetColumn(QueueSortHintPanel, 0);
+                Grid.SetRow(QueueSortHintPanel, 0);
+                Grid.SetColumn(QueueSelectionPanel, 0);
+                Grid.SetRow(QueueSelectionPanel, 1);
+            }
+
+            // 5. Bottom status dock stacking on <960px
+            if (width >= 960)
+            {
+                BottomDockGrid.ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto");
+                BottomDockGrid.RowDefinitions = new RowDefinitions("Auto");
+                BottomDockGrid.RowSpacing = 0;
+                Grid.SetColumn(BottomFfmpegPanel, 0);
+                Grid.SetRow(BottomFfmpegPanel, 0);
+                Grid.SetColumn(BottomStatusSummaryText, 1);
+                Grid.SetRow(BottomStatusSummaryText, 0);
+                BottomStatusSummaryText.HorizontalAlignment = HorizontalAlignment.Center;
+                BottomStatusSummaryText.Margin = new Thickness(12, 0);
+                Grid.SetColumn(BottomSpeedProgressPanel, 2);
+                Grid.SetRow(BottomSpeedProgressPanel, 0);
+            }
+            else
+            {
+                BottomDockGrid.ColumnDefinitions = new ColumnDefinitions("*");
+                BottomDockGrid.RowDefinitions = new RowDefinitions("Auto,Auto,Auto");
+                BottomDockGrid.RowSpacing = 6;
+                Grid.SetColumn(BottomFfmpegPanel, 0);
+                Grid.SetRow(BottomFfmpegPanel, 0);
+                Grid.SetColumn(BottomStatusSummaryText, 0);
+                Grid.SetRow(BottomStatusSummaryText, 1);
+                BottomStatusSummaryText.HorizontalAlignment = HorizontalAlignment.Left;
+                BottomStatusSummaryText.Margin = new Thickness(0);
+                Grid.SetColumn(BottomSpeedProgressPanel, 0);
+                Grid.SetRow(BottomSpeedProgressPanel, 2);
+            }
+        }
+
+        _lastLayoutWidth = width;
+        _lastLayoutHeight = height;
+        UpdateQueueHostHeight(width, height);
+    }
+
+    private void UpdateQueueHostHeight(double width, double height)
+    {
+        double nonQueueHeight =
+            TitleBarGrid.Bounds.Height +
+            (UpdateBannerBorder.IsVisible ? UpdateBannerBorder.Bounds.Height : 0) +
+            ProgressBannerStack.Bounds.Height +
+            ConfigDeckBorder.Bounds.Height +
+            ToolbarBorder.Bounds.Height +
+            BottomDockBorder.Bounds.Height;
+
+        if (nonQueueHeight < 80)
+        {
+            nonQueueHeight = width < 680 ? 640 : (width < 1060 ? 480 : 340);
+        }
+
+        double remaining = height - nonQueueHeight - 4;
+        double minListHeight = width < 680 ? 420 : 380;
+        double targetHeight = remaining >= minListHeight ? remaining : minListHeight;
+
+        if (double.IsNaN(QueueHostGrid.Height) || Math.Abs(QueueHostGrid.Height - targetHeight) > 2.0)
+        {
+            QueueHostGrid.Height = targetHeight;
+        }
+    }
+
+    private static void SetCardPlacement(Control card, int column, int row, Thickness margin)
+    {
+        Grid.SetColumn(card, column);
+        Grid.SetRow(card, row);
+        card.Margin = margin;
     }
 
     private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
