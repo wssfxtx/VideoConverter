@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
 # Copy solution and project files for NuGet restore caching
 COPY VideoConverter.slnx ./
 COPY src/VideoConverter.Core/VideoConverter.Core.csproj src/VideoConverter.Core/
+COPY src/VideoConverter.RemoteClient/VideoConverter.RemoteClient.csproj src/VideoConverter.RemoteClient/
 COPY src/VideoConverter.Engine.Local/VideoConverter.Engine.Local.csproj src/VideoConverter.Engine.Local/
 COPY src/VideoConverter.UI/VideoConverter.UI.csproj src/VideoConverter.UI/
 COPY src/VideoConverter.Web.Server/VideoConverter.Web.Server.csproj src/VideoConverter.Web.Server/

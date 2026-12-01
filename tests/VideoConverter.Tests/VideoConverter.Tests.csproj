@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\VideoConverter.Core\VideoConverter.Core.csproj" />
     <ProjectReference Include="..\..\src\VideoConverter.Engine.Local\VideoConverter.Engine.Local.csproj" />
     <ProjectReference Include="..\..\src\VideoConverter.UI\VideoConverter.UI.csproj" />
+    <ProjectReference Include="..\..\src\VideoConverter.RemoteClient\VideoConverter.RemoteClient.csproj" />
     <ProjectReference Include="..\..\src\VideoConverter.Web.Server\VideoConverter.Web.Server.csproj" />
   </ItemGroup>
 

@@ -20,6 +20,22 @@ public interface IThemeService
     void ApplyTheme(bool isDark);
 }
 
+public interface IServerEndpointStore
+{
+    IReadOnlyList<ServerEndpointConfig> LoadEndpoints();
+    void SaveEndpoints(IReadOnlyList<ServerEndpointConfig> endpoints);
+    string? GetActiveEndpointId();
+    void SaveActiveEndpointId(string? id);
+}
+
+public interface IRemoteEndpointSwitchable
+{
+    string CurrentBaseUrl { get; }
+    bool HasConfiguredServer { get; }
+    Task SwitchBaseUrlAsync(string baseUrl, CancellationToken ct = default);
+    Task<EngineStatusDto> TestEndpointAsync(string baseUrl, CancellationToken ct = default);
+}
+
 public interface IPlatformFileActions
 {
     Task<IReadOnlyList<PickedInputFile>> PickVideoFilesAsync();

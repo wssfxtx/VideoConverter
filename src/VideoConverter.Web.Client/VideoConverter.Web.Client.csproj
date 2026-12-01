@@ -11,11 +11,11 @@
 
   <ItemGroup>
     <PackageReference Include="Avalonia.Browser" Version="12.1.6" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.14" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\VideoConverter.Core\VideoConverter.Core.csproj" />
+    <ProjectReference Include="..\VideoConverter.RemoteClient\VideoConverter.RemoteClient.csproj" />
     <ProjectReference Include="..\VideoConverter.UI\VideoConverter.UI.csproj" />
   </ItemGroup>
 </Project>

@@ -30,6 +30,9 @@ namespace VideoConverter.Models;
 [JsonSerializable(typeof(SambaDirectoryListing))]
 [JsonSerializable(typeof(SambaConnectionTestResult))]
 [JsonSerializable(typeof(AddSambaPathsRequest))]
+[JsonSerializable(typeof(ServerEndpointConfig))]
+[JsonSerializable(typeof(List<ServerEndpointConfig>))]
+[JsonSerializable(typeof(ServerEndpointStoreData))]
 public partial class VideoConverterJsonContext : JsonSerializerContext
 {
 }

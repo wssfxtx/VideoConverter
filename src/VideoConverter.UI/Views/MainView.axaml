@@ -47,12 +47,24 @@
                         </Grid>
                     </Border>
 
-                    <!-- Right: Log Viewer, Theme Toggle & Optional Desktop Window Control Buttons -->
+                    <!-- Right: Server Switcher, Log Viewer, Theme Toggle & Optional Desktop Window Control Buttons -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
+                        <Button Classes="theme-toggle-btn"
+                                IsVisible="{Binding Capabilities.SupportsServerSwitch}"
+                                Command="{Binding OpenServerManagerCommand}"
+                                ToolTip.Tip="添加或切换远程转码服务器"
+                                Margin="0,0,6,0">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <PathIcon Data="{StaticResource IconServer}" Width="12" Height="12" Foreground="{DynamicResource AccentGreenBrush}" />
+                                <TextBlock x:Name="TitleServerText" Text="{Binding CurrentServerDisplay}" FontSize="11" FontWeight="SemiBold"
+                                           MaxWidth="130" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
                         <Button Classes="theme-toggle-btn"
                                 Command="{Binding OpenLogViewerCommand}"
                                 ToolTip.Tip="查看运行日志与转码记录"
-                                Margin="0,0,8,0">
+                                Margin="0,0,6,0">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource IconFile}" Width="12" Height="12" Foreground="{DynamicResource AccentCyanBrush}" />
                                 <TextBlock Text="运行日志" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -796,7 +808,8 @@
         </Border>
 
         <!-- ================= MODE C: SERVER DIRECTORY BROWSER MODAL OVERLAY ================= -->
-        <Border IsVisible="{Binding IsServerBrowserOpen}"
+        <Border x:Name="ServerBrowserOverlay"
+                IsVisible="{Binding IsServerBrowserOpen}"
                 Background="{DynamicResource ModalBackdropBrush}"
                 Padding="40">
             <Border Background="{DynamicResource CardBgBrush}"
@@ -928,7 +941,8 @@
         </Border>
 
         <!-- ================= MULTI-SERVER SAMBA MANAGER & BROWSER OVERLAY ================= -->
-        <Border IsVisible="{Binding IsSambaBrowserOpen}"
+        <Border x:Name="SambaBrowserOverlay"
+                IsVisible="{Binding IsSambaBrowserOpen}"
                 Background="{DynamicResource ModalBackdropBrush}"
                 Padding="28">
             <Border Background="{DynamicResource CardBgBrush}"
@@ -952,10 +966,10 @@
                     </Grid>
 
                     <!-- Body: Left Server List + Right Browser/Editor -->
-                    <Grid Grid.Row="1" ColumnDefinitions="290,*">
+                    <Grid x:Name="SambaBodyGrid" Grid.Row="1" ColumnDefinitions="290,*">
 
                         <!-- Left Sidebar: Saved Samba Servers -->
-                        <Border Grid.Column="0" Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,12,0">
+                        <Border x:Name="SambaSidebarBorder" Grid.Column="0" Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,12,0">
                             <Grid RowDefinitions="Auto,*">
                                 <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
                                     <TextBlock Text="已保存的服务器" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
@@ -1145,7 +1159,8 @@
         </Border>
 
         <!-- ================= RUNTIME LOG VIEWER MODAL OVERLAY ================= -->
-        <Border IsVisible="{Binding IsLogViewerOpen}"
+        <Border x:Name="LogViewerOverlay"
+                IsVisible="{Binding IsLogViewerOpen}"
                 Background="{DynamicResource ModalBackdropBrush}"
                 Padding="40">
             <Border Background="{DynamicResource CardBgBrush}"
@@ -1220,7 +1235,8 @@
         </Border>
 
         <!-- ================= CLEAR ALL CONFIRMATION MODAL OVERLAY ================= -->
-        <Border IsVisible="{Binding IsClearAllConfirmOpen}"
+        <Border x:Name="ClearAllConfirmOverlay"
+                IsVisible="{Binding IsClearAllConfirmOpen}"
                 Background="{DynamicResource ModalBackdropBrush}"
                 Padding="24">
             <Border Background="{DynamicResource CardBgBrush}"
@@ -1244,6 +1260,120 @@
                                 Height="32" Padding="16,0" FontSize="11" FontWeight="Bold" />
                     </StackPanel>
                 </StackPanel>
+            </Border>
+        </Border>
+
+        <!-- ================= ANDROID / REMOTE SERVER ENDPOINT MANAGER OVERLAY ================= -->
+        <Border x:Name="ServerManagerOverlay"
+                IsVisible="{Binding IsServerManagerOpen}"
+                Background="{DynamicResource ModalBackdropBrush}"
+                Padding="24">
+            <Border Background="{DynamicResource CardBgBrush}"
+                    BorderBrush="{DynamicResource AccentCyanBorderBrush}"
+                    BorderThickness="1" CornerRadius="10"
+                    MaxWidth="780" MaxHeight="660"
+                    Padding="16" BoxShadow="0 8 24 0 #44000000">
+                <Grid RowDefinitions="Auto,*,Auto">
+                    <!-- Header -->
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource IconServer}" Width="16" Height="16" Foreground="{DynamicResource AccentCyanBrush}" />
+                            <TextBlock Text="远程转码服务器管理" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Command="{Binding CloseServerManagerCommand}" Height="30" FontSize="11" Padding="10,2">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <PathIcon Data="{StaticResource IconClose}" Width="11" Height="11" />
+                                <TextBlock Text="关闭" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- Scrollable Responsive Body -->
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsScrollInertiaEnabled="True">
+                        <Grid x:Name="ServerManagerBodyGrid" ColumnDefinitions="*,1.1*" ColumnSpacing="12" RowSpacing="12">
+                            <!-- Left: Saved Servers List -->
+                            <Border x:Name="ServerListCardBorder" Grid.Column="0" Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="已保存的服务器" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Classes="cyber-btn-cyan" Command="{Binding NewServerEndpointCommand}" Height="28" Padding="10,2" FontSize="11">
+                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                <PathIcon Data="{StaticResource IconPlus}" Width="11" Height="11" />
+                                                <TextBlock Text="新增" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+
+                                    <TextBlock IsVisible="{Binding !HasServerEndpoints}"
+                                               Text="暂无保存的服务器，请在右侧输入地址并保存连接。"
+                                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,6" />
+
+                                    <ItemsControl ItemsSource="{Binding ServerEndpoints}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="models:ServerEndpointConfig">
+                                                <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,6">
+                                                    <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
+                                                        <StackPanel Grid.Row="0" Spacing="2">
+                                                            <TextBlock Text="{Binding DisplayTitle}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Url}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <WrapPanel Grid.Row="1" Orientation="Horizontal">
+                                                            <Button Classes="cyber-btn-green" Content="连接"
+                                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ConnectServerEndpointCommand}"
+                                                                    CommandParameter="{Binding}"
+                                                                    Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0" />
+                                                            <Button Content="编辑"
+                                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).EditServerEndpointCommand}"
+                                                                    CommandParameter="{Binding}"
+                                                                    Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0" />
+                                                            <Button Content="删除"
+                                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).DeleteServerEndpointCommand}"
+                                                                    CommandParameter="{Binding}"
+                                                                    Height="28" Padding="10,0" FontSize="11" Foreground="{DynamicResource AccentRedBrush}" />
+                                                        </WrapPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Right: Add / Edit Server Form -->
+                            <Border x:Name="ServerFormCardBorder" Grid.Column="1" Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="添加 / 编辑服务器" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="服务器备注名称（可选）" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <TextBox Text="{Binding ServerEditName}" PlaceholderText="例如：客厅 NAS (10.0.0.4)" Height="34" FontSize="12" />
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="服务器地址（HTTP / HTTPS + 端口）" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <TextBox Text="{Binding ServerEditUrl}" PlaceholderText="http://10.0.0.4:8080" Height="34" FontSize="12" />
+                                    </StackPanel>
+
+                                    <WrapPanel Orientation="Horizontal">
+                                        <Button Content="测试连接"
+                                                Command="{Binding TestServerEndpointCommand}"
+                                                IsEnabled="{Binding !IsTestingServer}"
+                                                Height="34" Padding="14,0" FontSize="12" Margin="0,0,8,6" />
+                                        <Button Classes="cyber-btn-cyan" Content="保存并连接"
+                                                Command="{Binding SaveAndConnectServerEndpointCommand}"
+                                                IsEnabled="{Binding !IsTestingServer}"
+                                                Height="34" Padding="16,0" FontSize="12" FontWeight="Bold" Margin="0,0,0,6" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- Status Footer -->
+                    <Border Grid.Row="2" Background="{DynamicResource PillBgBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,10,0,0">
+                        <TextBlock Text="{Binding ServerManagerStatus}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                    </Border>
+                </Grid>
             </Border>
         </Border>
     </Grid>

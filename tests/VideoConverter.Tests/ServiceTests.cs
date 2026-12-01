@@ -1844,4 +1844,25 @@ public class ServiceTests
         Assert.Equal(5, (int)ConversionTaskStatus.Cancelled);
         Assert.Equal(6, (int)ConversionTaskStatus.Skipped);
     }
+
+    [Fact]
+    public void ServerEndpointConfig_NormalizeUrl_AddsSchemeAndTrimsTrailingSlash()
+    {
+        Assert.Equal("http://10.0.0.4:8080", ServerEndpointConfig.NormalizeUrl("10.0.0.4:8080/"));
+        Assert.Equal("https://nas.example.com:8443", ServerEndpointConfig.NormalizeUrl("  https://nas.example.com:8443/// "));
+        Assert.Equal(string.Empty, ServerEndpointConfig.NormalizeUrl("   "));
+    }
+
+    [Fact]
+    public async Task RemoteTranscodeBackend_SwitchBaseUrl_UpdatesConfiguredEndpoint()
+    {
+        await using var backend = new VideoConverter.RemoteClient.RemoteTranscodeBackend(null);
+        Assert.False(backend.HasConfiguredServer);
+        Assert.Null(backend.GetOutputDownloadUrl("abc"));
+
+        await backend.SwitchBaseUrlAsync("10.0.0.4:8080/");
+        Assert.True(backend.HasConfiguredServer);
+        Assert.Equal("http://10.0.0.4:8080", backend.CurrentBaseUrl);
+        Assert.Equal("http://10.0.0.4:8080/api/tasks/abc/download", backend.GetOutputDownloadUrl("abc"));
+    }
 }

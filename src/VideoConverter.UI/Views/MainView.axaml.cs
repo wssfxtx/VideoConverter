@@ -42,7 +42,9 @@ public partial class MainView : UserControl
             (_lastLayoutWidth >= 1060) != (width >= 1060) ||
             (_lastLayoutWidth >= 960) != (width >= 960) ||
             (_lastLayoutWidth >= 820) != (width >= 820) ||
-            (_lastLayoutWidth >= 680) != (width >= 680);
+            (_lastLayoutWidth >= 720) != (width >= 720) ||
+            (_lastLayoutWidth >= 680) != (width >= 680) ||
+            (_lastLayoutWidth >= 520) != (width >= 520);
 
         if (widthTierChanged)
         {
@@ -50,6 +52,55 @@ public partial class MainView : UserControl
             TitlePlatformBadge.IsVisible = width >= 920;
             TitleHudBorder.IsVisible = width >= 720;
             TitleBrandText.FontSize = width < 520 ? 11 : 13;
+            TitleServerText.MaxWidth = width < 520 ? 88 : 130;
+
+            // Compact outer margins for mainstream phones (360px - 430px)
+            double sidePad = width < 520 ? 8 : 16;
+            ConfigDeckBorder.Margin = new Thickness(sidePad, width < 520 ? 8 : 12, sidePad, 0);
+            ToolbarBorder.Margin = new Thickness(sidePad, width < 520 ? 8 : 10, sidePad, 0);
+            QueueHostGrid.Margin = new Thickness(sidePad, width < 520 ? 8 : 10, sidePad, 0);
+            BottomDockBorder.Margin = new Thickness(sidePad, width < 520 ? 8 : 10, sidePad, width < 520 ? 8 : 12);
+
+            // Responsive modal overlay padding & 2-column stacking on mobile
+            double modalPad = width < 680 ? 10 : (width < 960 ? 20 : 40);
+            ServerBrowserOverlay.Padding = new Thickness(modalPad);
+            SambaBrowserOverlay.Padding = new Thickness(width < 680 ? 10 : 28);
+            LogViewerOverlay.Padding = new Thickness(modalPad);
+            ClearAllConfirmOverlay.Padding = new Thickness(width < 680 ? 12 : 24);
+            ServerManagerOverlay.Padding = new Thickness(width < 680 ? 10 : 24);
+
+            if (width >= 720)
+            {
+                SambaBodyGrid.ColumnDefinitions = new ColumnDefinitions("290,*");
+                SambaBodyGrid.RowDefinitions = new RowDefinitions("*");
+                Grid.SetColumn(SambaSidebarBorder, 0);
+                Grid.SetRow(SambaSidebarBorder, 0);
+                SambaSidebarBorder.Margin = new Thickness(0, 0, 12, 0);
+                SambaSidebarBorder.MaxHeight = double.PositiveInfinity;
+
+                ServerManagerBodyGrid.ColumnDefinitions = new ColumnDefinitions("*,1.1*");
+                ServerManagerBodyGrid.RowDefinitions = new RowDefinitions("Auto");
+                Grid.SetColumn(ServerListCardBorder, 0);
+                Grid.SetRow(ServerListCardBorder, 0);
+                Grid.SetColumn(ServerFormCardBorder, 1);
+                Grid.SetRow(ServerFormCardBorder, 0);
+            }
+            else
+            {
+                SambaBodyGrid.ColumnDefinitions = new ColumnDefinitions("*");
+                SambaBodyGrid.RowDefinitions = new RowDefinitions("Auto,*");
+                Grid.SetColumn(SambaSidebarBorder, 0);
+                Grid.SetRow(SambaSidebarBorder, 0);
+                SambaSidebarBorder.Margin = new Thickness(0, 0, 0, 10);
+                SambaSidebarBorder.MaxHeight = 170;
+
+                ServerManagerBodyGrid.ColumnDefinitions = new ColumnDefinitions("*");
+                ServerManagerBodyGrid.RowDefinitions = new RowDefinitions("Auto,Auto");
+                Grid.SetColumn(ServerListCardBorder, 0);
+                Grid.SetRow(ServerListCardBorder, 0);
+                Grid.SetColumn(ServerFormCardBorder, 0);
+                Grid.SetRow(ServerFormCardBorder, 1);
+            }
 
             // 2. Configuration Deck cards: 4x1 (>=1060), 2x2 (680..1059), 1x4 (<680 mobile)
             ConfigDeckGrid.RowDefinitions.Clear();

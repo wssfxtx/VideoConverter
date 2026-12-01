@@ -14,7 +14,36 @@ public class PlatformCapabilities
     public bool SupportsDownloadOutput { get; set; }
     public bool SupportsWindowChrome { get; set; }
     public bool SupportsSamba { get; set; } = true;
+    public bool SupportsServerSwitch { get; set; }
     public string PlatformLabel { get; set; } = "Desktop";
+}
+
+public class ServerEndpointConfig
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = string.Empty;
+    public string Url { get; set; } = string.Empty;
+    public bool IsDefault { get; set; }
+
+    public string DisplayTitle => !string.IsNullOrWhiteSpace(Name) ? Name : Url;
+
+    public static string NormalizeUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string trimmed = raw.Trim().TrimEnd('/');
+        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = "http://" + trimmed;
+        }
+        return trimmed;
+    }
+}
+
+public class ServerEndpointStoreData
+{
+    public string? ActiveEndpointId { get; set; }
+    public List<ServerEndpointConfig> Endpoints { get; set; } = new();
 }
 
 public class EngineStatusDto

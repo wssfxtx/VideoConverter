@@ -92,6 +92,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IPlatformFileActions _fileActions;
     private readonly IAppSettingsService _settingsService;
     private readonly IThemeService? _themeService;
+    private readonly IServerEndpointStore? _serverEndpointStore;
 
     public PlatformCapabilities Capabilities => _backend.Capabilities;
     public IWindowController? WindowController { get; set; }
@@ -575,12 +576,14 @@ public partial class MainViewModel : ViewModelBase
         IPlatformFileActions fileActions,
         IAppSettingsService settingsService,
         IThemeService? themeService = null,
-        bool autoInitialize = true)
+        bool autoInitialize = true,
+        IServerEndpointStore? serverEndpointStore = null)
     {
         _backend = backend;
         _fileActions = fileActions;
         _settingsService = settingsService;
         _themeService = themeService;
+        _serverEndpointStore = serverEndpointStore;
 
         _backend.QueueSnapshotReceived += OnQueueSnapshotReceived;
         _backend.TaskUpdated += OnTaskUpdated;
@@ -588,6 +591,7 @@ public partial class MainViewModel : ViewModelBase
         _backend.LogAdded += OnLogAdded;
 
         LoadThemeSettings();
+        LoadServerEndpoints();
         UpdateEstimatedBitrate();
 
         if (autoInitialize)
@@ -598,6 +602,21 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task InitializeAsync()
     {
+        if (_backend is IRemoteEndpointSwitchable switchable && !switchable.HasConfiguredServer)
+        {
+            if (ActiveServerEndpoint != null && !string.IsNullOrWhiteSpace(ActiveServerEndpoint.Url))
+            {
+                await switchable.SwitchBaseUrlAsync(ActiveServerEndpoint.Url);
+                OnPropertyChanged(nameof(CurrentServerDisplay));
+            }
+            else
+            {
+                IsServerManagerOpen = true;
+                ServerManagerStatus = "请先添加并保存服务器地址（例如 http://10.0.0.4:8080）";
+                return;
+            }
+        }
+
         // Prioritize initial queue & cached engine status so first render completes cleanly without waiting for logs or SignalR
         var queueTask = _backend.GetQueueSnapshotAsync();
         var statusTask = Capabilities.SupportsServerDirectoryBrowser
@@ -1754,6 +1773,231 @@ public partial class MainViewModel : ViewModelBase
             await _backend.CancelImportAsync();
         }
         catch { }
+    }
+
+    // ================= SERVER ENDPOINT MANAGER (ANDROID / REMOTE) =================
+
+    [ObservableProperty]
+    private bool _isServerManagerOpen;
+
+    [ObservableProperty]
+    private ObservableCollection<ServerEndpointConfig> _serverEndpoints = new();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CurrentServerDisplay))]
+    private ServerEndpointConfig? _activeServerEndpoint;
+
+    [ObservableProperty]
+    private string _serverEditingId = string.Empty;
+
+    [ObservableProperty]
+    private string _serverEditName = string.Empty;
+
+    [ObservableProperty]
+    private string _serverEditUrl = string.Empty;
+
+    [ObservableProperty]
+    private string _serverManagerStatus = "添加局域网或远程服务器地址（如 http://10.0.0.4:8080）";
+
+    [ObservableProperty]
+    private bool _isTestingServer;
+
+    public bool HasServerEndpoints => ServerEndpoints.Count > 0;
+
+    public string CurrentServerDisplay
+    {
+        get
+        {
+            if (ActiveServerEndpoint != null && !string.IsNullOrWhiteSpace(ActiveServerEndpoint.DisplayTitle))
+                return ActiveServerEndpoint.DisplayTitle;
+            if (_backend is IRemoteEndpointSwitchable switchable && switchable.HasConfiguredServer)
+                return switchable.CurrentBaseUrl;
+            return "未配置服务器";
+        }
+    }
+
+    private void LoadServerEndpoints()
+    {
+        if (_serverEndpointStore == null) return;
+        try
+        {
+            var list = _serverEndpointStore.LoadEndpoints().ToList();
+            ServerEndpoints = new ObservableCollection<ServerEndpointConfig>(list);
+            string? activeId = _serverEndpointStore.GetActiveEndpointId();
+            ActiveServerEndpoint = list.FirstOrDefault(e => e.Id == activeId)
+                                   ?? list.FirstOrDefault(e => e.IsDefault)
+                                   ?? list.FirstOrDefault();
+            OnPropertyChanged(nameof(HasServerEndpoints));
+            OnPropertyChanged(nameof(CurrentServerDisplay));
+        }
+        catch { }
+    }
+
+    private void PersistServerEndpoints()
+    {
+        if (_serverEndpointStore == null) return;
+        _serverEndpointStore.SaveEndpoints(ServerEndpoints.ToList());
+        _serverEndpointStore.SaveActiveEndpointId(ActiveServerEndpoint?.Id);
+        OnPropertyChanged(nameof(HasServerEndpoints));
+        OnPropertyChanged(nameof(CurrentServerDisplay));
+    }
+
+    [RelayCommand]
+    public void OpenServerManager()
+    {
+        LoadServerEndpoints();
+        if (ActiveServerEndpoint != null && string.IsNullOrWhiteSpace(ServerEditUrl))
+        {
+            ServerEditingId = ActiveServerEndpoint.Id;
+            ServerEditName = ActiveServerEndpoint.Name;
+            ServerEditUrl = ActiveServerEndpoint.Url;
+        }
+        IsServerManagerOpen = true;
+    }
+
+    [RelayCommand]
+    public void CloseServerManager()
+    {
+        IsServerManagerOpen = false;
+    }
+
+    [RelayCommand]
+    public void NewServerEndpoint()
+    {
+        ServerEditingId = string.Empty;
+        ServerEditName = string.Empty;
+        ServerEditUrl = "http://";
+        ServerManagerStatus = "输入服务器名称和地址，可先测试连通性后保存";
+    }
+
+    [RelayCommand]
+    public void EditServerEndpoint(ServerEndpointConfig? endpoint)
+    {
+        if (endpoint == null) return;
+        ServerEditingId = endpoint.Id;
+        ServerEditName = endpoint.Name;
+        ServerEditUrl = endpoint.Url;
+        ServerManagerStatus = $"正在编辑：{endpoint.DisplayTitle}";
+    }
+
+    [RelayCommand]
+    public async Task TestServerEndpointAsync()
+    {
+        if (_backend is not IRemoteEndpointSwitchable switchable) return;
+        string normalized = ServerEndpointConfig.NormalizeUrl(ServerEditUrl);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            ServerManagerStatus = "请输入有效的服务器地址，例如 http://10.0.0.4:8080";
+            return;
+        }
+
+        IsTestingServer = true;
+        ServerManagerStatus = $"正在测试连接 {normalized} ...";
+        try
+        {
+            var status = await switchable.TestEndpointAsync(normalized);
+            string hw = string.IsNullOrWhiteSpace(status.HardwareStatusSummary) ? "已响应" : status.HardwareStatusSummary;
+            ServerManagerStatus = $"连接成功：{hw}（FFmpeg {(status.IsFFmpegAvailable ? status.FfmpegVersion : "未就绪")}）";
+        }
+        catch (Exception ex)
+        {
+            ServerManagerStatus = $"连接失败：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingServer = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task SaveAndConnectServerEndpointAsync()
+    {
+        string normalized = ServerEndpointConfig.NormalizeUrl(ServerEditUrl);
+        if (string.IsNullOrWhiteSpace(normalized) || !Uri.TryCreate(normalized, UriKind.Absolute, out _))
+        {
+            ServerManagerStatus = "地址格式无效，请输入如 http://10.0.0.4:8080";
+            return;
+        }
+
+        string name = string.IsNullOrWhiteSpace(ServerEditName)
+            ? normalized.Replace("http://", "", StringComparison.OrdinalIgnoreCase).Replace("https://", "", StringComparison.OrdinalIgnoreCase)
+            : ServerEditName.Trim();
+
+        ServerEndpointConfig target;
+        var existing = !string.IsNullOrWhiteSpace(ServerEditingId)
+            ? ServerEndpoints.FirstOrDefault(e => e.Id == ServerEditingId)
+            : null;
+
+        if (existing != null)
+        {
+            existing.Name = name;
+            existing.Url = normalized;
+            target = existing;
+            int idx = ServerEndpoints.IndexOf(existing);
+            if (idx >= 0) ServerEndpoints[idx] = existing;
+        }
+        else
+        {
+            target = new ServerEndpointConfig
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = name,
+                Url = normalized,
+                IsDefault = ServerEndpoints.Count == 0
+            };
+            ServerEndpoints.Add(target);
+            ServerEditingId = target.Id;
+        }
+
+        PersistServerEndpoints();
+        await ConnectServerEndpointAsync(target);
+    }
+
+    [RelayCommand]
+    public async Task ConnectServerEndpointAsync(ServerEndpointConfig? endpoint)
+    {
+        if (endpoint == null) return;
+        if (_backend is not IRemoteEndpointSwitchable switchable) return;
+
+        IsTestingServer = true;
+        ServerManagerStatus = $"正在切换到 {endpoint.DisplayTitle} ...";
+        try
+        {
+            await switchable.SwitchBaseUrlAsync(endpoint.Url);
+            ActiveServerEndpoint = endpoint;
+            PersistServerEndpoints();
+            await InitializeAsync();
+            ServerManagerStatus = $"已连接：{endpoint.DisplayTitle}";
+            IsServerManagerOpen = false;
+            StatusSummary = $"当前服务器：{endpoint.DisplayTitle}";
+        }
+        catch (Exception ex)
+        {
+            ServerManagerStatus = $"切换连接失败：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingServer = false;
+        }
+    }
+
+    [RelayCommand]
+    public void DeleteServerEndpoint(ServerEndpointConfig? endpoint)
+    {
+        if (endpoint == null) return;
+        ServerEndpoints.Remove(endpoint);
+        if (ActiveServerEndpoint?.Id == endpoint.Id)
+        {
+            ActiveServerEndpoint = ServerEndpoints.FirstOrDefault();
+        }
+        if (ServerEditingId == endpoint.Id)
+        {
+            ServerEditingId = string.Empty;
+            ServerEditName = string.Empty;
+            ServerEditUrl = string.Empty;
+        }
+        PersistServerEndpoints();
+        ServerManagerStatus = "已删除服务器配置";
     }
 
     private async Task RunCancellableImportAsync(
