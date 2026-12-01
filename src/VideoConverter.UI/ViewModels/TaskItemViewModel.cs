@@ -90,6 +90,8 @@ public partial class TaskItemViewModel : ObservableObject
     partial void OnOutputSizeBytesChanged(long value)
     {
         OnPropertyChanged(nameof(HasOutputSize));
+        OnPropertyChanged(nameof(HasTiming));
+        OnPropertyChanged(nameof(HasError));
         OnPropertyChanged(nameof(OutputSizeDisplay));
         OnPropertyChanged(nameof(OutputSizeTableText));
     }
@@ -107,7 +109,7 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(TimingCompactText));
     }
 
-    public bool HasTiming => StartedAt != null;
+    public bool HasTiming => StartedAt != null && Status != ConversionTaskStatus.Skipped;
     public string StartedAtText => StartedAt?.ToLocalTime().ToString("HH:mm:ss") ?? "--";
     public string CompletedAtText => CompletedAt?.ToLocalTime().ToString("HH:mm:ss") ?? "--";
     public string ElapsedTimeText => ElapsedSeconds <= 0 && StartedAt == null ? "--" : FormatElapsedSeconds(ElapsedSeconds);
@@ -138,7 +140,7 @@ public partial class TaskItemViewModel : ObservableObject
     public bool CanOpenFolder => _capabilities.SupportsLocalFolderOpen && Status == ConversionTaskStatus.Completed && File.Exists(OutputPath);
     public bool CanDownloadOutput => _capabilities.SupportsDownloadOutput && Status == ConversionTaskStatus.Completed && CanDownload;
     public bool HasOutputSize => Status == ConversionTaskStatus.Completed && OutputSizeBytes > 0;
-    public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
+    public bool HasError => Status != ConversionTaskStatus.Skipped && !string.IsNullOrWhiteSpace(ErrorMessage);
     public string DurationFormatted
     {
         get
@@ -230,6 +232,8 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanOpenFolder));
         OnPropertyChanged(nameof(CanDownloadOutput));
         OnPropertyChanged(nameof(HasOutputSize));
+        OnPropertyChanged(nameof(HasTiming));
+        OnPropertyChanged(nameof(HasError));
         OnPropertyChanged(nameof(OutputSizeDisplay));
         OnPropertyChanged(nameof(OutputSizeTableText));
         OnPropertyChanged(nameof(StatusBadgeText));
@@ -242,7 +246,7 @@ public partial class TaskItemViewModel : ObservableObject
         ConversionTaskStatus.Processing => "转换中",
         ConversionTaskStatus.Paused => "已暂停",
         ConversionTaskStatus.Completed => SourceDeleted ? "已完成 (已删原文件)" : "已完成",
-        ConversionTaskStatus.Skipped => "已跳过 (低码率)",
+        ConversionTaskStatus.Skipped => "已跳过",
         ConversionTaskStatus.Failed => "失败",
         ConversionTaskStatus.Cancelled => "已取消",
         _ => "未知"

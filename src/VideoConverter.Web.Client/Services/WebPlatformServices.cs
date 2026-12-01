@@ -192,11 +192,11 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
         }
     }
 
+    public Task EnsureRealtimeConnectedAsync(CancellationToken ct = default)
+        => EnsureHubConnectedAsync();
+
     public async Task<EngineStatusDto> GetEngineStatusAsync(CancellationToken ct = default)
-    {
-        _ = EnsureHubConnectedAsync();
-        return await _http.GetFromJsonAsync("api/engine/status", VideoConverterJsonContext.Default.EngineStatusDto, ct) ?? new EngineStatusDto();
-    }
+        => await _http.GetFromJsonAsync("api/engine/status", VideoConverterJsonContext.Default.EngineStatusDto, ct) ?? new EngineStatusDto();
 
     public async Task<EngineStatusDto> AutoDetectFFmpegAsync(CancellationToken ct = default)
     {
@@ -221,10 +221,7 @@ public sealed class WebTranscodeBackend : ITranscodeBackend
     }
 
     public async Task<QueueSnapshotDto> GetQueueSnapshotAsync(CancellationToken ct = default)
-    {
-        _ = EnsureHubConnectedAsync();
-        return await _http.GetFromJsonAsync("api/queue", VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
-    }
+        => await _http.GetFromJsonAsync("api/queue", VideoConverterJsonContext.Default.QueueSnapshotDto, ct) ?? new QueueSnapshotDto();
 
     public Task<QueueSnapshotDto> AddLocalPathsAsync(
         IEnumerable<string> paths,

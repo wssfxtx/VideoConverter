@@ -160,14 +160,38 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private ObservableCollection<TaskItemViewModel> _tasks = new();
 
+    private readonly Dictionary<string, TaskItemViewModel> _tasksById = new();
+    private double _totalProgressSum;
+
+    [ObservableProperty]
+    private ObservableCollection<TaskItemViewModel> _filteredTasks = new();
+
+    public IReadOnlyList<string> AvailableStatusFilters { get; } = new[]
+    {
+        "全部", "就绪", "转换中", "已暂停", "已完成", "已跳过", "失败", "已取消"
+    };
+
+    [ObservableProperty]
+    private string _selectedStatusFilter = "全部";
+
+    public bool HasFilteredTasks => FilteredTasks.Count > 0;
+
+    partial void OnSelectedStatusFilterChanged(string value)
+    {
+        RebuildFilteredTasks();
+        SyncTaskSelectionState();
+    }
+
     [ObservableProperty]
     private bool _isAllTasksSelected;
 
-    public int SelectedTaskCount => Tasks.Count(t => t.IsSelected);
-    public bool HasSelectedTasks => Tasks.Any(t => t.IsSelected);
+    public int SelectedTaskCount => FilteredTasks.Count(t => t.IsSelected);
+    public bool HasSelectedTasks => FilteredTasks.Any(t => t.IsSelected);
     public string SelectedTaskSummary => SelectedTaskCount > 0
-        ? $"已选 {SelectedTaskCount} / {Tasks.Count} 项"
-        : $"共 {Tasks.Count} 项任务";
+        ? $"已选 {SelectedTaskCount} / {FilteredTasks.Count} 项"
+        : string.Equals(SelectedStatusFilter, "全部", StringComparison.Ordinal)
+            ? $"共 {Tasks.Count} 项任务"
+            : $"筛选 {FilteredTasks.Count} / 共 {Tasks.Count} 项";
     public string RemoveSelectedButtonText => SelectedTaskCount > 0
         ? $"删除所选 ({SelectedTaskCount})"
         : "删除所选";
@@ -176,7 +200,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (_isSyncingSelectAll) return;
         ApplySelectAllState(
-            Tasks,
+            FilteredTasks,
             static _ => true,
             static (t, v) => t.IsSelected = v,
             value,
@@ -188,7 +212,7 @@ public partial class MainViewModel : ViewModelBase
         _isSyncingSelectAll = true;
         try
         {
-            IsAllTasksSelected = Tasks.Count > 0 && Tasks.All(t => t.IsSelected);
+            IsAllTasksSelected = FilteredTasks.Count > 0 && FilteredTasks.All(t => t.IsSelected);
             OnPropertyChanged(nameof(SelectedTaskCount));
             OnPropertyChanged(nameof(HasSelectedTasks));
             OnPropertyChanged(nameof(SelectedTaskSummary));
@@ -574,12 +598,11 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task InitializeAsync()
     {
-        // Load queue, cached engine status, and logs concurrently; avoid re-running FFmpeg/GPU probe on every Web page open
+        // Prioritize initial queue & cached engine status so first render completes cleanly without waiting for logs or SignalR
         var queueTask = _backend.GetQueueSnapshotAsync();
         var statusTask = Capabilities.SupportsServerDirectoryBrowser
             ? _backend.GetEngineStatusAsync()
             : _backend.AutoDetectFFmpegAsync();
-        var logsTask = _backend.GetLogsAsync();
 
         var snapshot = await queueTask;
         ApplyQueueSnapshot(snapshot);
@@ -591,8 +614,21 @@ public partial class MainViewModel : ViewModelBase
             _ = AutoDetectFFmpegAsync();
         }
 
-        var logs = await logsTask;
-        RunOnUiThread(() => SetLogs(logs));
+        _ = InitializeDeferredAsync();
+    }
+
+    private async Task InitializeDeferredAsync()
+    {
+        try
+        {
+            await _backend.EnsureRealtimeConnectedAsync();
+            var logs = await _backend.GetLogsAsync();
+            RunOnUiThread(() => SetLogs(logs));
+        }
+        catch
+        {
+            // Deferred background sync is best-effort
+        }
     }
 
     private void OnQueueSnapshotReceived(QueueSnapshotDto snapshot) => RunOnUiThread(() => ApplyQueueSnapshot(snapshot));
@@ -717,15 +753,15 @@ public partial class MainViewModel : ViewModelBase
             {
                 Tasks[i].RemoveRequested -= OnTaskRemoveRequested;
                 Tasks[i].PropertyChanged -= OnTaskPropertyChanged;
+                _tasksById.Remove(Tasks[i].Id);
                 Tasks.RemoveAt(i);
             }
         }
 
-        var existingById = Tasks.ToDictionary(t => t.Id);
         for (int targetIdx = 0; targetIdx < snapshot.Tasks.Count; targetIdx++)
         {
             var dto = snapshot.Tasks[targetIdx];
-            if (existingById.TryGetValue(dto.Id, out var existing))
+            if (_tasksById.TryGetValue(dto.Id, out var existing))
             {
                 existing.ApplyDto(dto);
                 existing.IsDarkTheme = IsDarkTheme;
@@ -743,6 +779,7 @@ public partial class MainViewModel : ViewModelBase
                 };
                 vm.RemoveRequested += OnTaskRemoveRequested;
                 vm.PropertyChanged += OnTaskPropertyChanged;
+                _tasksById[dto.Id] = vm;
                 if (targetIdx < Tasks.Count)
                 {
                     Tasks.Insert(targetIdx, vm);
@@ -754,25 +791,50 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
+        _totalProgressSum = Tasks.Sum(t => t.Progress);
+        RebuildFilteredTasks();
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(HasProcessedTasks));
         SyncTaskSelectionState();
         NotifyTotalSizesChanged();
     }
 
+    private static bool MatchesStatusFilter(TaskItemViewModel task, string filter) => filter switch
+    {
+        "就绪" => task.Status == ConversionTaskStatus.Ready,
+        "转换中" => task.Status == ConversionTaskStatus.Processing,
+        "已暂停" => task.Status == ConversionTaskStatus.Paused,
+        "已完成" => task.Status == ConversionTaskStatus.Completed,
+        "已跳过" => task.Status == ConversionTaskStatus.Skipped,
+        "失败" => task.Status == ConversionTaskStatus.Failed,
+        "已取消" => task.Status == ConversionTaskStatus.Cancelled,
+        _ => true
+    };
+
+    private void RebuildFilteredTasks()
+    {
+        var items = string.IsNullOrEmpty(SelectedStatusFilter) || SelectedStatusFilter == "全部"
+            ? Tasks.ToList()
+            : Tasks.Where(t => MatchesStatusFilter(t, SelectedStatusFilter)).ToList();
+
+        FilteredTasks = new ObservableCollection<TaskItemViewModel>(items);
+        OnPropertyChanged(nameof(HasFilteredTasks));
+    }
+
     private void ApplyTaskDto(TranscodeTaskDto dto)
     {
-        var existing = Tasks.FirstOrDefault(t => t.Id == dto.Id);
         bool sizeOrStatusChanged = false;
-        if (existing != null)
+        if (_tasksById.TryGetValue(dto.Id, out var existing))
         {
+            double oldProgress = existing.Progress;
             sizeOrStatusChanged = existing.Status != dto.Status || existing.OutputSizeBytes != dto.OutputSizeBytes;
             existing.ApplyDto(dto);
             existing.IsDarkTheme = IsDarkTheme;
+            _totalProgressSum = Math.Max(0, _totalProgressSum - oldProgress + existing.Progress);
         }
         if (Tasks.Count > 0)
         {
-            GlobalProgress = Math.Clamp(Tasks.Sum(t => t.Progress) / Tasks.Count, 0, 100);
+            GlobalProgress = Math.Clamp(_totalProgressSum / Tasks.Count, 0, 100);
         }
         GlobalSpeed = dto.Speed;
         if (IsRunning && BatchStartedAt != null)
@@ -782,7 +844,11 @@ public partial class MainViewModel : ViewModelBase
         if (sizeOrStatusChanged)
         {
             OnPropertyChanged(nameof(HasProcessedTasks));
-            NotifyTotalSizesChanged();
+            if (!string.Equals(SelectedStatusFilter, "全部", StringComparison.Ordinal))
+            {
+                RebuildFilteredTasks();
+                SyncTaskSelectionState();
+            }
         }
     }
 
@@ -1743,7 +1809,10 @@ public partial class MainViewModel : ViewModelBase
     {
         task.RemoveRequested -= OnTaskRemoveRequested;
         task.PropertyChanged -= OnTaskPropertyChanged;
+        _tasksById.Remove(task.Id);
         Tasks.Remove(task);
+        _totalProgressSum = Math.Max(0, _totalProgressSum - task.Progress);
+        RebuildFilteredTasks();
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(HasProcessedTasks));
         SyncTaskSelectionState();
@@ -1753,12 +1822,12 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     public void InvertTaskSelection()
     {
-        if (Tasks.Count == 0) return;
+        if (FilteredTasks.Count == 0) return;
 
         _isSyncingSelectAll = true;
         try
         {
-            foreach (var task in Tasks)
+            foreach (var task in FilteredTasks)
             {
                 task.IsSelected = !task.IsSelected;
             }
@@ -1773,7 +1842,7 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     public async Task RemoveSelectedTasksAsync()
     {
-        var selectedIds = Tasks.Where(t => t.IsSelected).Select(t => t.Id).ToList();
+        var selectedIds = FilteredTasks.Where(t => t.IsSelected).Select(t => t.Id).ToList();
         if (selectedIds.Count == 0) return;
 
         var snapshot = await _backend.RemoveTasksAsync(selectedIds);
@@ -1855,6 +1924,7 @@ public partial class MainViewModel : ViewModelBase
         string dirLabel = SortAscending ? "升序 ↑" : "降序 ↓";
         SortHintText = $"当前排序: {colLabel} ({dirLabel}) · 将严格按此顺序依次转码";
 
+        RebuildFilteredTasks();
         var ids = sortedList.Select(t => t.Id).ToList();
         await _backend.ReorderTasksAsync(ids);
     }

@@ -44,6 +44,7 @@ public interface ITranscodeBackend
     Task<EngineStatusDto> UpgradeFFmpegAsync(CancellationToken ct = default);
 
     Task<QueueSnapshotDto> GetQueueSnapshotAsync(CancellationToken ct = default);
+    Task EnsureRealtimeConnectedAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<QueueSnapshotDto> AddLocalPathsAsync(IEnumerable<string> paths, ConversionProfile profile, bool saveToSource, string? outputDir, CancellationToken ct = default);
     Task<QueueSnapshotDto> AddUploadedFilesAsync(IEnumerable<PickedInputFile> files, ConversionProfile profile, bool saveToSource, string? outputDir, IProgress<double>? uploadProgress = null, CancellationToken ct = default);
     Task<ServerDirectoryListing> BrowseServerDirectoryAsync(string? path, bool forceRefresh = false, CancellationToken ct = default);

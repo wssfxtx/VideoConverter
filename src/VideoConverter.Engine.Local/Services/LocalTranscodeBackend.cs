@@ -36,6 +36,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
     private readonly object _queuePersistIoLock = new();
     private readonly bool _enableQueuePersistence;
     private byte[]? _cachedQueueSnapshotBytes;
+    private long _cachedQueueSnapshotTicks;
     private long _lastQueuePersistTicks;
     private readonly string _logDir;
     private readonly object _logLock = new();
@@ -1078,13 +1079,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 task.Progress = 100.0;
                 task.Fps = 0;
                 task.Speed = "--";
-                task.Eta = "已跳过";
+                task.Eta = "--";
                 task.OutputPath = string.Empty;
                 task.OutputSizeBytes = 0;
                 task.CanDownload = false;
                 task.SourceDeleted = false;
                 task.ErrorMessage = string.Empty;
-                task.EngineBadge = $"跳过 ({sourceBitrateKbps} < {targetBitrateKbps} kbps)";
+                task.EngineBadge = $"码率已达标 ({sourceBitrateKbps} < {targetBitrateKbps}k)";
                 task.EngineColorHex = "#8B5CF6";
                 task.CompletedAt = DateTimeOffset.Now;
                 task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
@@ -1107,7 +1108,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 ApplyProgressToDto(task, p);
                 task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
                 RecalculateGlobalProgress(task.Speed);
-                if (progressNotifySw.ElapsedMilliseconds >= 250 || p.Percentage >= 100.0)
+                if (progressNotifySw.ElapsedMilliseconds >= 500 || p.Percentage >= 100.0)
                 {
                     progressNotifySw.Restart();
                     NotifyTaskUpdated(task);
@@ -1741,6 +1742,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
             var utf8 = JsonSerializer.SerializeToUtf8Bytes(snapshot, VideoConverterJsonContext.Default.QueueSnapshotDto);
             Volatile.Write(ref _cachedQueueSnapshotBytes, utf8);
+            Interlocked.Exchange(ref _cachedQueueSnapshotTicks, Environment.TickCount64);
             if (_enableQueuePersistence && !_isImporting)
             {
                 SchedulePersistQueueState(utf8);
@@ -1754,7 +1756,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
         var cached = Volatile.Read(ref _cachedQueueSnapshotBytes);
         if (cached != null)
         {
-            return cached;
+            long ageMs = Environment.TickCount64 - Interlocked.Read(ref _cachedQueueSnapshotTicks);
+            if (!_isRunning || ageMs < 1000)
+            {
+                return cached;
+            }
         }
 
         BuildSnapshot();
@@ -1763,7 +1769,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
     private void NotifyTaskUpdated(TranscodeTaskDto dto)
     {
-        Volatile.Write(ref _cachedQueueSnapshotBytes, null);
+        // Keep _cachedQueueSnapshotBytes up to 1s while running so incoming /api/queue hits don't re-serialize every 500ms tick
+        if (!_isRunning)
+        {
+            Volatile.Write(ref _cachedQueueSnapshotBytes, null);
+        }
         TaskUpdated?.Invoke(CloneTask(dto));
     }
 
@@ -2025,6 +2035,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
                             t.Fps = 0;
                             t.Eta = "--:--";
                         }
+                        else if (t.Status == ConversionTaskStatus.Failed &&
+                                 (t.EngineBadge.StartsWith("跳过", StringComparison.Ordinal) ||
+                                  t.EngineBadge.StartsWith("码率", StringComparison.Ordinal)))
+                        {
+                            t.Status = ConversionTaskStatus.Skipped;
+                            t.ErrorMessage = string.Empty;
+                        }
                         _tasks.Add(t);
                     }
                     _batchStartedAt = saved.BatchStartedAt;
@@ -2041,7 +2058,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
     {
         long nowTicks = Environment.TickCount64;
         long prevTicks = Interlocked.Read(ref _lastQueuePersistTicks);
-        if (_isRunning && nowTicks - prevTicks < 1500)
+        if (_isRunning && nowTicks - prevTicks < 5000)
         {
             return;
         }

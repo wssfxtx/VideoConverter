@@ -33,11 +33,11 @@ public enum HardwareVendor
 
 public enum ConversionTaskStatus
 {
-    Ready,
-    Processing,
-    Paused,
-    Completed,
-    Skipped,
-    Failed,
-    Cancelled
+    Ready = 0,
+    Processing = 1,
+    Paused = 2,
+    Completed = 3,
+    Failed = 4,
+    Cancelled = 5,
+    Skipped = 6
 }

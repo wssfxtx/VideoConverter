@@ -10,9 +10,10 @@
              Background="{DynamicResource WindowBgBrush}">
 
     <Grid>
-        <!-- Outer Frame with Dynamic Theme Depth -->
+        <!-- Outer Frame with Dynamic Theme Depth (Horizontal Scroll fallback for narrow/mobile viewports) -->
         <Border Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource FrameBorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-            <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" MinWidth="960">
 
                 <!-- ================= 1. CUSTOM CYBER TITLE BAR ================= -->
                 <Grid Grid.Row="0" Height="42" Background="{DynamicResource TitleBarBgBrush}" ColumnDefinitions="Auto,*,Auto"
@@ -483,19 +484,27 @@
                     </Border>
 
                     <Grid IsVisible="{Binding HasTasks}" RowDefinitions="Auto,Auto,*,Auto" Margin="14,10">
-                        <!-- Sort Hint & Selection Action Bar -->
+                        <!-- Sort Hint, Status Filter & Selection Action Bar -->
                         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="2,0,2,6">
                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource IconSliders}" Width="11" Height="11" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding SortHintText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                                            ToolTip.Tip="按任务状态筛选下方列表">
+                                    <TextBlock Text="状态:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                    <ComboBox ItemsSource="{Binding AvailableStatusFilters}"
+                                              SelectedItem="{Binding SelectedStatusFilter}"
+                                              FontSize="11" Width="96" MinHeight="24" Height="24" Padding="8,1,6,1"
+                                              VerticalAlignment="Center" />
+                                </StackPanel>
                                 <Border Background="{DynamicResource PillBgBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding SelectedTaskSummary}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                                 </Border>
                                 <Button Content="反选" Command="{Binding InvertTaskSelectionCommand}"
                                         Height="24" Padding="10,0" FontSize="11" VerticalAlignment="Center"
-                                        ToolTip.Tip="反选列表中的任务勾选状态" />
+                                        ToolTip.Tip="反选当前显示任务的勾选状态" />
                                 <Button Command="{Binding RemoveSelectedTasksCommand}"
                                         IsEnabled="{Binding HasSelectedTasks}"
                                         Height="24" Padding="10,0" FontSize="11" VerticalAlignment="Center"
@@ -609,7 +618,8 @@
 
                         <!-- Table Body Rows (Virtualized ListBox for instant large-queue rendering) -->
                         <Border Grid.Row="2" Background="{DynamicResource TaskCardBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1,0,1,1">
-                            <ListBox ItemsSource="{Binding Tasks}" Classes="virtual-table-list" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                            <Grid>
+                                <ListBox ItemsSource="{Binding FilteredTasks}" IsVisible="{Binding HasFilteredTasks}" Classes="virtual-table-list" ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate DataType="vm:TaskItemViewModel">
                                             <Border BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="0,0,0,1" Padding="8,8">
@@ -714,55 +724,32 @@
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
+                                <TextBlock IsVisible="{Binding !HasFilteredTasks}"
+                                           Text="当前状态筛选条件下暂无匹配任务"
+                                           FontSize="12" Foreground="{DynamicResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
                         </Border>
 
-                        <!-- Table Footer: Total Source & Converted Size Summary + Batch Timing -->
-                        <Border Grid.Row="3" Background="{DynamicResource ToolbarBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1,0,1,1" CornerRadius="0,0,8,8" Padding="12,8">
-                            <StackPanel Spacing="6">
-                                <Grid ColumnDefinitions="Auto,*">
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                        <TextBlock Text="转换前总大小:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                                        <Border Background="{DynamicResource PillBgBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,2">
-                                            <TextBlock Text="{Binding TotalSourceSizeText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                        </Border>
-
-                                        <PathIcon Data="{StaticResource IconArrowRight}" Width="11" Height="11" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
-
-                                        <TextBlock Text="转换后总大小:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                                        <Border Background="{DynamicResource AccentCyanBgBrush}" BorderBrush="{DynamicResource AccentCyanBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,2">
-                                            <TextBlock Text="{Binding TotalOutputSizeText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentCyanBrush}" />
-                                        </Border>
-
-                                        <Border IsVisible="{Binding HasCompletedOutputSize}"
-                                                Background="{DynamicResource BannerDownloadBgBrush}" BorderBrush="{DynamicResource BannerDownloadBorderBrush}" BorderThickness="1"
-                                                CornerRadius="4" Padding="8,2">
-                                            <TextBlock Text="{Binding TotalSavingsBadgeText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentGreenDarkBrush}" />
-                                        </Border>
-                                    </StackPanel>
-
-                                    <TextBlock Grid.Column="1" Text="{Binding TotalSizeCountNote}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"
-                                               HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                </Grid>
-
-                                <StackPanel IsVisible="{Binding HasBatchTiming}" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
-                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="0,0,14,0">
-                                            <TextBlock Text="开始时间:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding BatchStartedAtText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="0,0,14,0">
-                                            <TextBlock Text="完成时间:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding BatchCompletedAtText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                            <TextBlock Text="总耗时:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                                            <Border Background="{DynamicResource AccentPurpleBgBrush}" BorderBrush="{DynamicResource AccentPurpleBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="7,1">
-                                                <TextBlock Text="{Binding BatchElapsedText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentPurpleBrush}" />
-                                            </Border>
-                                        </StackPanel>
-                                    </WrapPanel>
+                        <!-- Table Footer: Batch Timing Only (Total Capacity Removed) -->
+                        <Border Grid.Row="3" IsVisible="{Binding HasBatchTiming}"
+                                Background="{DynamicResource ToolbarBgBrush}" BorderBrush="{DynamicResource TaskCardBorderBrush}" BorderThickness="1,0,1,1" CornerRadius="0,0,8,8" Padding="12,8">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock Text="开始时间:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding BatchStartedAtText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
-                            </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock Text="完成时间:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding BatchCompletedAtText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <TextBlock Text="总耗时:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <Border Background="{DynamicResource AccentPurpleBgBrush}" BorderBrush="{DynamicResource AccentPurpleBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="7,1">
+                                        <TextBlock Text="{Binding BatchElapsedText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentPurpleBrush}" />
+                                    </Border>
+                                </StackPanel>
+                            </WrapPanel>
                         </Border>
                     </Grid>
                 </Grid>
@@ -799,7 +786,8 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-            </Grid>
+                </Grid>
+            </ScrollViewer>
         </Border>
 
         <!-- ================= MODE C: SERVER DIRECTORY BROWSER MODAL OVERLAY ================= -->

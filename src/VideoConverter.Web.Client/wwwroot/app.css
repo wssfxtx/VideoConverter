@@ -25,7 +25,9 @@ html, body {
 
 .splash-card {
     text-align: center;
-    padding: 32px 44px;
+    max-width: 90vw;
+    box-sizing: border-box;
+    padding: 24px 28px;
     border-radius: 12px;
     background: rgba(30, 41, 59, 0.85);
     border: 1px solid #38BDF8;

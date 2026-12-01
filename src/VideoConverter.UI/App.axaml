@@ -148,7 +148,6 @@
 
     <Application.Styles>
         <semi:SemiTheme Locale="zh-CN" />
-        <semi:DataGridSemiTheme />
         <StyleInclude Source="avares://VideoConverter.UI/Styles/CyberTechTheme.axaml" />
         <Style Selector="TemplatedControl">
             <Setter Property="FontFamily" Value="{StaticResource AppChineseFont}" />

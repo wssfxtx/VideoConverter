@@ -1772,6 +1772,18 @@ public class ServiceTests
             Assert.Equal(ConversionTaskStatus.Skipped, tSmallLow.Status);
             Assert.Equal(ConversionTaskStatus.Skipped, tFhdLow.Status);
             Assert.Equal(ConversionTaskStatus.Completed, tSmallHigh.Status);
+            Assert.Equal("已跳过", tSmallLow.StatusBadgeText);
+            Assert.False(tSmallLow.HasError);
+            Assert.False(tSmallLow.HasTiming);
+
+            // Status filter filters visible rows and scopes selection actions
+            vm.SelectedStatusFilter = "已跳过";
+            Assert.Equal(2, vm.FilteredTasks.Count);
+            Assert.All(vm.FilteredTasks, t => Assert.Equal(ConversionTaskStatus.Skipped, t.Status));
+            vm.IsAllTasksSelected = true;
+            Assert.Equal(2, vm.SelectedTaskCount);
+            vm.SelectedStatusFilter = "全部";
+            Assert.Equal(3, vm.FilteredTasks.Count);
 
             // Only small_high.mp4 was sent to FFmpeg
             Assert.Equal(new[] { "small_high.mp4" }, fakeFfmpeg.TranscodedFiles.ToArray());
@@ -1785,6 +1797,7 @@ public class ServiceTests
             Assert.True(vm.HasProcessedTasks);
             await vm.ClearCompletedAsync();
             Assert.Empty(vm.Tasks);
+            Assert.Empty(vm.FilteredTasks);
         }
         finally
         {
@@ -1822,5 +1835,13 @@ public class ServiceTests
         {
             try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
         }
+    }
+
+    [Fact]
+    public void ConversionTaskStatus_SkippedWireValue_PreservesLegacyFailedAndCancelledValues()
+    {
+        Assert.Equal(4, (int)ConversionTaskStatus.Failed);
+        Assert.Equal(5, (int)ConversionTaskStatus.Cancelled);
+        Assert.Equal(6, (int)ConversionTaskStatus.Skipped);
     }
 }
