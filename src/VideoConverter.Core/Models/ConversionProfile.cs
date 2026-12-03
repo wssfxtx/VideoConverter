@@ -35,6 +35,18 @@ public class ConversionProfile
     public string Preset { get; set; } = "medium";
     public bool CopyAudio { get; set; } = true;
     public string? OutputDirectory { get; set; }
+    public string OutputSuffix { get; set; } = "_converted";
     public bool OverwriteExisting { get; set; } = false;
     public bool SkipIfSourceBitrateLower { get; set; } = true;
+
+    public static string NormalizeOutputSuffix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "_converted";
+        string cleaned = raw.Trim();
+        foreach (char c in System.IO.Path.GetInvalidFileNameChars())
+        {
+            cleaned = cleaned.Replace(c.ToString(), string.Empty);
+        }
+        return string.IsNullOrWhiteSpace(cleaned) ? "_converted" : cleaned;
+    }
 }

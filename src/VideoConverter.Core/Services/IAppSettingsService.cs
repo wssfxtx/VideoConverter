@@ -9,6 +9,7 @@ public class AppSettings
     public bool SaveToSourceDirectory { get; set; } = true;
     public bool DeleteSourceAfterConversion { get; set; } = false;
     public string OutputDirectory { get; set; } = string.Empty;
+    public string OutputSuffix { get; set; } = "_converted";
     public int MaxConcurrentTasks { get; set; } = 1;
     public List<SambaServerConfig> SambaServers { get; set; } = new();
 }

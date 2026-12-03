@@ -415,6 +415,8 @@ public class LocalTranscodeBackend : ITranscodeBackend
         bool addedAny = false;
         bool cancelled = false;
         bool probeCacheUpdated = false;
+        int skippedBySuffix = 0;
+        int skippedByBitrate = 0;
         using var linkedCts = CreateImportCts(ct);
         var importCt = linkedCts.Token;
 
@@ -430,6 +432,11 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     foreach (var f in found)
                     {
                         importCt.ThrowIfCancellationRequested();
+                        if (FileDiscoveryService.HasOutputSuffix(f, profile.OutputSuffix))
+                        {
+                            skippedBySuffix++;
+                            continue;
+                        }
                         if (!existingPaths.Contains(f))
                         {
                             existingPaths.Add(f);
@@ -467,7 +474,14 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     }
 
                     importCt.ThrowIfCancellationRequested();
-                    string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir);
+                    if (ShouldSkipByBitrate(profile, probeInfo, out int srcKbps, out int tgtKbps))
+                    {
+                        skippedByBitrate++;
+                        WriteLog("INFO", "Import", $"跳过加载 [{Path.GetFileName(filePath)}] | 原始码率 {srcKbps} kbps 小于目标码率 {tgtKbps} kbps");
+                        continue;
+                    }
+
+                    string targetPath = _fileDiscoveryService.GenerateOutputPath(filePath, ext, targetDir, profile.OutputSuffix);
 
                     var dto = new TranscodeTaskDto
                     {
@@ -521,6 +535,14 @@ public class LocalTranscodeBackend : ITranscodeBackend
         {
             UpdateSummaryText();
             WriteLog("INFO", "Import", $"导入完成 | {_statusSummary}");
+        }
+        if (skippedBySuffix > 0 || skippedByBitrate > 0)
+        {
+            string skipSummary = FormatImportSkipSummary(skippedBySuffix, skippedByBitrate);
+            _statusSummary = string.IsNullOrWhiteSpace(_statusSummary) || !addedAny
+                ? skipSummary
+                : $"{_statusSummary} | {skipSummary}";
+            WriteLog("INFO", "Import", skipSummary);
         }
         if (cancelled)
         {
@@ -719,9 +741,20 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 existingPaths = new HashSet<string>(_tasks.Select(t => t.SourcePath), StringComparer.OrdinalIgnoreCase);
             }
 
-            var entriesToAdd = discovered
-                .Where(entry => existingPaths.Add(entry.FullSambaUri))
-                .ToList();
+            int skippedBySuffix = 0;
+            var entriesToAdd = new List<SambaDirectoryEntry>();
+            foreach (var entry in discovered)
+            {
+                if (FileDiscoveryService.HasOutputSuffix(entry.Name, request.Profile.OutputSuffix))
+                {
+                    skippedBySuffix++;
+                    continue;
+                }
+                if (existingPaths.Add(entry.FullSambaUri))
+                {
+                    entriesToAdd.Add(entry);
+                }
+            }
 
             string ext = request.Profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
             string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
@@ -735,7 +768,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 importCt.ThrowIfCancellationRequested();
                 var entry = entriesToAdd[i];
 
-                string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir);
+                string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir, request.Profile.OutputSuffix);
                 var dto = new TranscodeTaskDto
                 {
                     Id = Guid.NewGuid().ToString("N"),
@@ -802,8 +835,9 @@ public class LocalTranscodeBackend : ITranscodeBackend
         return settings.SambaServers?.FirstOrDefault(s => s.Id == serverId);
     }
 
-    private string GenerateTaskOutputPath(string sourcePath, string ext, string? targetDir)
+    private string GenerateTaskOutputPath(string sourcePath, string ext, string? targetDir, string? outputSuffix = "_converted")
     {
+        string suffix = ConversionProfile.NormalizeOutputSuffix(outputSuffix);
         if (SambaService.TryParseSambaUri(sourcePath, out var serverId, out var shareName, out var relPath))
         {
             string baseName = Path.GetFileNameWithoutExtension(relPath);
@@ -813,15 +847,37 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 int lastSlash = normRel.LastIndexOf('/');
                 string dirPart = lastSlash > 0 ? normRel.Substring(0, lastSlash) : string.Empty;
                 string outRel = string.IsNullOrEmpty(dirPart)
-                    ? $"{baseName}_converted.{ext}"
-                    : $"{dirPart}/{baseName}_converted.{ext}";
+                    ? $"{baseName}{suffix}.{ext}"
+                    : $"{dirPart}/{baseName}{suffix}.{ext}";
                 return SambaService.BuildSambaUri(serverId, shareName, outRel);
             }
 
-            return _fileDiscoveryService.GenerateOutputPath(Path.GetFileName(relPath), ext, targetDir);
+            return _fileDiscoveryService.GenerateOutputPath(Path.GetFileName(relPath), ext, targetDir, suffix);
         }
 
-        return _fileDiscoveryService.GenerateOutputPath(sourcePath, ext, targetDir);
+        return _fileDiscoveryService.GenerateOutputPath(sourcePath, ext, targetDir, suffix);
+    }
+
+    private static bool ShouldSkipByBitrate(
+        ConversionProfile profile,
+        VideoFileInfo fileInfo,
+        out int sourceBitrateKbps,
+        out int targetBitrateKbps)
+    {
+        sourceBitrateKbps = fileInfo.EffectiveBitrateKbps;
+        targetBitrateKbps = BitrateEstimator.EstimateTargetBitrateKbps(profile, fileInfo);
+        return profile.SkipIfSourceBitrateLower &&
+               sourceBitrateKbps > 0 &&
+               targetBitrateKbps > 0 &&
+               sourceBitrateKbps < targetBitrateKbps;
+    }
+
+    private static string FormatImportSkipSummary(int skippedBySuffix, int skippedByBitrate)
+    {
+        var parts = new List<string>();
+        if (skippedBySuffix > 0) parts.Add($"已含后缀 {skippedBySuffix} 个");
+        if (skippedByBitrate > 0) parts.Add($"码率已达标 {skippedByBitrate} 个");
+        return $"已跳过加载: {string.Join("、", parts)}";
     }
 
     public async Task StartAllAsync(StartQueueRequest request, CancellationToken ct = default)
@@ -1010,6 +1066,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             Preset = profile.Preset,
             CopyAudio = profile.CopyAudio,
             OutputDirectory = profile.OutputDirectory,
+            OutputSuffix = profile.OutputSuffix,
             OverwriteExisting = profile.OverwriteExisting,
             SkipIfSourceBitrateLower = profile.SkipIfSourceBitrateLower
         };
@@ -1082,12 +1139,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                 NotifyTaskUpdated(task);
             }
 
-            int sourceBitrateKbps = task.FileInfo.EffectiveBitrateKbps;
-            int targetBitrateKbps = BitrateEstimator.EstimateTargetBitrateKbps(effectiveProfile, task.FileInfo);
-            if (effectiveProfile.SkipIfSourceBitrateLower &&
-                sourceBitrateKbps > 0 &&
-                targetBitrateKbps > 0 &&
-                sourceBitrateKbps < targetBitrateKbps)
+            if (ShouldSkipByBitrate(effectiveProfile, task.FileInfo, out int sourceBitrateKbps, out int targetBitrateKbps))
             {
                 task.Status = ConversionTaskStatus.Skipped;
                 task.Progress = 100.0;
@@ -1545,7 +1597,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         {
             foreach (var task in _tasks.Where(t => t.Status == ConversionTaskStatus.Ready))
             {
-                task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir);
+                task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir, profile.OutputSuffix);
                 task.CodecSummary = $"{profile.Codec} / {profile.Container}";
                 task.TargetResolution = FormatResolutionDescription(profile.Resolution, profile.CustomLongEdge, task.FileInfo);
             }

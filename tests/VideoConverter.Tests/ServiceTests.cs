@@ -787,7 +787,7 @@ public class ServiceTests
 
             var addedSnap = await backend.AddLocalPathsAsync(
                 new[] { root },
-                new ConversionProfile(),
+                new ConversionProfile { SkipIfSourceBitrateLower = false },
                 saveToSource: true,
                 outputDir: null);
 
@@ -797,7 +797,7 @@ public class ServiceTests
             Assert.False(addedSnap.IsImporting);
 
             await backend.ClearAllAsync();
-            await backend.AddLocalPathsAsync(new[] { root }, new ConversionProfile(), saveToSource: true, outputDir: null);
+            await backend.AddLocalPathsAsync(new[] { root }, new ConversionProfile { SkipIfSourceBitrateLower = false }, saveToSource: true, outputDir: null);
             Assert.Equal(3, countingFfmpeg.ProbeCount); // Probed files served from probe cache without re-running ffprobe
         }
         finally
@@ -1185,6 +1185,7 @@ public class ServiceTests
 
         try
         {
+            vm.SkipIfSourceBitrateLower = false;
             await vm.AddVideoFilesAsync(new[] { f1, f2 });
             Assert.Equal(2, vm.Tasks.Count);
 
@@ -1757,6 +1758,7 @@ public class ServiceTests
             vm.QualityValue = 27;
             vm.SelectedResolution = ResolutionPreset.P1080_FHD; // fixed 1920px
             vm.DeleteSourceAfterConversion = true; // skipped sources must NEVER be deleted
+            vm.SkipIfSourceBitrateLower = false; // allow all 3 into queue first to verify runtime skip guard too
 
             await vm.AddVideoFilesAsync(new[] { smallLowBitrate, smallHighBitrate, fhdLowBitrate });
 
@@ -1767,6 +1769,7 @@ public class ServiceTests
             Assert.Contains("保持原始 (1280×720)", tSmallLow.TargetResolution);
             Assert.Contains("保持原始 (1280×720)", tSmallHigh.TargetResolution);
 
+            vm.SkipIfSourceBitrateLower = true;
             await vm.StartAllAsync();
 
             Assert.Equal(ConversionTaskStatus.Skipped, tSmallLow.Status);
@@ -1886,7 +1889,7 @@ public class ServiceTests
 
             await backend1.AddServerPathsAsync(
                 new[] { sampleInput },
-                new ConversionProfile { Codec = VideoCodecType.HEVC, Container = ContainerFormat.MP4 },
+                new ConversionProfile { Codec = VideoCodecType.HEVC, Container = ContainerFormat.MP4, SkipIfSourceBitrateLower = false },
                 saveToSource: true,
                 outputDir: null);
 
@@ -1910,6 +1913,71 @@ public class ServiceTests
         finally
         {
             try { if (Directory.Exists(tempCacheDir)) Directory.Delete(tempCacheDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task LocalTranscodeBackend_ImportFilters_SkipsSuffixedAndLowBitrateFiles()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vc_import_filter_{Guid.NewGuid():N}");
+        string tempCache = Path.Combine(Path.GetTempPath(), $"vc_import_cache_{Guid.NewGuid():N}");
+        string sampleInput = ResolveSampleVideoPath(); // 1280x720, ~140-300 kbps
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(tempCache);
+        try
+        {
+            string normalFile = Path.Combine(tempDir, "clip.mp4");
+            string suffixedFile = Path.Combine(tempDir, "clip_hevc.mp4");
+            File.Copy(sampleInput, normalFile);
+            File.Copy(sampleInput, suffixedFile);
+
+            var backend = new LocalTranscodeBackend(
+                new HardwareDetectionService(),
+                new FFmpegService(new ResolutionService()),
+                new FileDiscoveryService(),
+                new ProcessSuspendService(),
+                new FFmpegUpdateService(),
+                allowedMediaRoots: new[] { tempDir },
+                cacheDirectoryOverride: tempCache);
+
+            // 1. Suffixed file skipped; normal file with CRF 18 (high target bitrate > sample's low bitrate) also skipped
+            var snapSkippedAll = await backend.AddLocalPathsAsync(
+                new[] { normalFile, suffixedFile },
+                new ConversionProfile
+                {
+                    Codec = VideoCodecType.H264,
+                    Container = ContainerFormat.MP4,
+                    Quality = 18,
+                    OutputSuffix = "_hevc",
+                    SkipIfSourceBitrateLower = true
+                },
+                saveToSource: true,
+                outputDir: null);
+
+            Assert.Empty(snapSkippedAll.Tasks);
+
+            // 2. Even with SkipIfSourceBitrateLower=false, suffixed file is still skipped and normalFile gets custom _hevc suffix
+            var snapLoaded = await backend.AddLocalPathsAsync(
+                new[] { normalFile, suffixedFile },
+                new ConversionProfile
+                {
+                    Codec = VideoCodecType.HEVC,
+                    Container = ContainerFormat.MP4,
+                    Quality = 36,
+                    OutputSuffix = "_hevc",
+                    SkipIfSourceBitrateLower = false
+                },
+                saveToSource: true,
+                outputDir: null);
+
+            Assert.Single(snapLoaded.Tasks);
+            Assert.Equal("clip.mp4", snapLoaded.Tasks[0].FileName);
+            Assert.EndsWith("clip_hevc_1.mp4", snapLoaded.Tasks[0].OutputPath);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            try { if (Directory.Exists(tempCache)) Directory.Delete(tempCache, recursive: true); } catch { }
         }
     }
 }

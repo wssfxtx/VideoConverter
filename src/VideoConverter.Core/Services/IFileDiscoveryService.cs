@@ -8,7 +8,7 @@ namespace VideoConverter.Services;
 public interface IFileDiscoveryService
 {
     IReadOnlyList<string> FindVideoFiles(string path, bool recursive = true);
-    string GenerateOutputPath(string sourcePath, string targetExtension, string? outputDir = null);
+    string GenerateOutputPath(string sourcePath, string targetExtension, string? outputDir = null, string? outputSuffix = "_converted");
     bool IsSupportedVideoFile(string filePath);
 }
 
@@ -59,7 +59,7 @@ public class FileDiscoveryService : IFileDiscoveryService
         return result;
     }
 
-    public string GenerateOutputPath(string sourcePath, string targetExtension, string? outputDir = null)
+    public string GenerateOutputPath(string sourcePath, string targetExtension, string? outputDir = null, string? outputSuffix = "_converted")
     {
         string dir = string.IsNullOrWhiteSpace(outputDir)
             ? Path.GetDirectoryName(sourcePath) ?? AppContext.BaseDirectory
@@ -67,15 +67,25 @@ public class FileDiscoveryService : IFileDiscoveryService
 
         string baseName = Path.GetFileNameWithoutExtension(sourcePath);
         string ext = targetExtension.TrimStart('.');
-        string candidate = Path.Combine(dir, $"{baseName}_converted.{ext}");
+        string suffix = VideoConverter.Models.ConversionProfile.NormalizeOutputSuffix(outputSuffix);
+        string candidate = Path.Combine(dir, $"{baseName}{suffix}.{ext}");
 
         int counter = 1;
         while (File.Exists(candidate))
         {
-            candidate = Path.Combine(dir, $"{baseName}_converted_{counter}.{ext}");
+            candidate = Path.Combine(dir, $"{baseName}{suffix}_{counter}.{ext}");
             counter++;
         }
 
         return candidate;
+    }
+
+    public static bool HasOutputSuffix(string filePath, string? outputSuffix)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        string suffix = VideoConverter.Models.ConversionProfile.NormalizeOutputSuffix(outputSuffix);
+        if (string.IsNullOrEmpty(suffix)) return false;
+        string stem = Path.GetFileNameWithoutExtension(filePath);
+        return stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase);
     }
 }

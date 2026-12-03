@@ -53,7 +53,8 @@ public class WebServerTests : IClassFixture<WebApplicationFactory<Program>>
             Codec = VideoCodecType.H264,
             Container = ContainerFormat.MP4,
             Acceleration = HardwareVendor.CPU,
-            Quality = 28
+            Quality = 28,
+            SkipIfSourceBitrateLower = false
         })), "profile");
 
         await using var fs = File.OpenRead(samplePath);

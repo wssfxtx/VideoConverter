@@ -143,6 +143,9 @@ public partial class MainViewModel : ViewModelBase
     private string _outputDirectory = string.Empty;
 
     [ObservableProperty]
+    private string _outputSuffix = "_converted";
+
+    [ObservableProperty]
     private bool _saveToSourceDirectory = true;
 
     [ObservableProperty]
@@ -956,6 +959,7 @@ public partial class MainViewModel : ViewModelBase
         SaveToSourceDirectory = settings.SaveToSourceDirectory;
         DeleteSourceAfterConversion = settings.DeleteSourceAfterConversion;
         OutputDirectory = settings.OutputDirectory ?? string.Empty;
+        OutputSuffix = ConversionProfile.NormalizeOutputSuffix(settings.OutputSuffix);
         _suppressConcurrencySync = true;
         try
         {
@@ -1018,6 +1022,7 @@ public partial class MainViewModel : ViewModelBase
             SaveToSourceDirectory = SaveToSourceDirectory,
             DeleteSourceAfterConversion = DeleteSourceAfterConversion,
             OutputDirectory = OutputDirectory,
+            OutputSuffix = ConversionProfile.NormalizeOutputSuffix(OutputSuffix),
             MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 8),
             SambaServers = existing.SambaServers ?? new List<SambaServerConfig>()
         });
@@ -1034,6 +1039,7 @@ public partial class MainViewModel : ViewModelBase
         Quality = QualityValue,
         CopyAudio = CopyAudio,
         OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory,
+        OutputSuffix = ConversionProfile.NormalizeOutputSuffix(OutputSuffix),
         SkipIfSourceBitrateLower = SkipIfSourceBitrateLower
     };
 
@@ -1066,6 +1072,12 @@ public partial class MainViewModel : ViewModelBase
     }
 
     partial void OnDeleteSourceAfterConversionChanged(bool value) => SaveCurrentSettings();
+
+    partial void OnOutputSuffixChanged(string value)
+    {
+        SaveCurrentSettings();
+        _ = _backend.RefreshPendingTasksAsync(BuildCurrentProfile(), SaveToSourceDirectory, OutputDirectory);
+    }
 
     partial void OnMaxConcurrentTasksChanged(int value)
     {

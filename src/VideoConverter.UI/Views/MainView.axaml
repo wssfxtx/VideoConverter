@@ -432,6 +432,14 @@
                                 <CheckBox IsChecked="{Binding DeleteSourceAfterConversion}"
                                           Content="转换后删除原文件"
                                           FontSize="11" Foreground="{DynamicResource AccentOrangeBrush}" FontWeight="SemiBold" Height="22" Margin="0,0,14,0" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,14,0"
+                                            ToolTip.Tip="自定义输出文件名后缀（默认 _converted）；加载文件时若文件名已带此后缀将自动跳过">
+                                    <TextBlock Text="输出后缀:" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding OutputSuffix}" PlaceholderText="_converted"
+                                             FontSize="11" Width="106" MinHeight="26" Height="26" Padding="6,2"
+                                             VerticalAlignment="Center" />
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                                             ToolTip.Tip="批量同时处理的任务数（默认 1 个，修改后立即实时生效，运行中也可动态调整）">
                                     <TextBlock Text="同时处理:" FontSize="11" FontWeight="SemiBold"
