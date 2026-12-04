@@ -7,6 +7,7 @@
     <WasmMainJSPath>wwwroot\main.js</WasmMainJSPath>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EmccLinkOptimizationFlag>-O1</EmccLinkOptimizationFlag>
+    <RunAOTCompilation>true</RunAOTCompilation>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1025,7 +1025,7 @@
                         </Border>
 
                         <!-- Right Panel: Either Server Editor OR Directory Browser -->
-                        <Grid Grid.Column="1">
+                        <Grid x:Name="SambaRightPanelGrid" Grid.Column="1">
                             <!-- Add/Edit Samba Server Form -->
                             <Border IsVisible="{Binding IsSambaEditorOpen}"
                                     Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="16">

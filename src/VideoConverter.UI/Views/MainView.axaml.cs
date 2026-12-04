@@ -106,6 +106,8 @@ public partial class MainView : UserControl
                 Grid.SetRow(SambaSidebarBorder, 0);
                 SambaSidebarBorder.Margin = new Thickness(0, 0, 12, 0);
                 SambaSidebarBorder.MaxHeight = double.PositiveInfinity;
+                Grid.SetColumn(SambaRightPanelGrid, 1);
+                Grid.SetRow(SambaRightPanelGrid, 0);
 
                 ServerManagerBodyGrid.ColumnDefinitions = new ColumnDefinitions("*,1.1*");
                 ServerManagerBodyGrid.RowDefinitions = new RowDefinitions("Auto");
@@ -122,6 +124,8 @@ public partial class MainView : UserControl
                 Grid.SetRow(SambaSidebarBorder, 0);
                 SambaSidebarBorder.Margin = new Thickness(0, 0, 0, 10);
                 SambaSidebarBorder.MaxHeight = 170;
+                Grid.SetColumn(SambaRightPanelGrid, 0);
+                Grid.SetRow(SambaRightPanelGrid, 1);
 
                 ServerManagerBodyGrid.ColumnDefinitions = new ColumnDefinitions("*");
                 ServerManagerBodyGrid.RowDefinitions = new RowDefinitions("Auto,Auto");

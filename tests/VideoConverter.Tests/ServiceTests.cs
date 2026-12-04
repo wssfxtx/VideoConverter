@@ -110,6 +110,43 @@ public class ServiceTests
         Assert.False(service.IsSupportedVideoFile("document.pdf"));
     }
 
+    [Theory]
+    [InlineData(ContainerFormat.MP4, "wmav2", false)]
+    [InlineData(ContainerFormat.MP4, "WMAV1", false)]
+    [InlineData(ContainerFormat.MP4, "wmapro", false)]
+    [InlineData(ContainerFormat.MP4, "dts", false)]
+    [InlineData(ContainerFormat.MP4, "aac", true)]
+    [InlineData(ContainerFormat.MP4, "mp3", true)]
+    [InlineData(ContainerFormat.MKV, "wmav2", true)]
+    public void FFmpegService_CanDirectCopyAudio_HandlesWindowsMediaAudio(
+        ContainerFormat container, string sourceAudioCodec, bool expected)
+    {
+        var profile = new ConversionProfile { Container = container, CopyAudio = true };
+
+        Assert.Equal(expected, FFmpegService.CanDirectCopyAudio(profile, sourceAudioCodec));
+    }
+
+    [Fact]
+    public void FFmpegService_CanDirectCopyAudio_RespectsCopyAudioDisabled()
+    {
+        var profile = new ConversionProfile { Container = ContainerFormat.MKV, CopyAudio = false };
+
+        Assert.False(FFmpegService.CanDirectCopyAudio(profile, "aac"));
+    }
+
+    [Theory]
+    [InlineData("wmv3", true)]
+    [InlineData("WMV3", true)]
+    [InlineData("vc1", true)]
+    [InlineData("vc-1", true)]
+    [InlineData("h264", false)]
+    [InlineData("", false)]
+    public void FFmpegService_ShouldAvoidHardwareDecode_ForLegacyWindowsMediaVideo(
+        string videoCodec, bool expected)
+    {
+        Assert.Equal(expected, FFmpegService.ShouldAvoidHardwareDecode(videoCodec));
+    }
+
     [Fact]
     public void FileDiscoveryService_GenerateOutputPath_AppendsSuffix()
     {

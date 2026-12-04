@@ -22,6 +22,34 @@ public class FFmpegService : IFFmpegService
         _resolutionService = resolutionService;
     }
 
+    public static bool CanDirectCopyAudio(ConversionProfile profile, string? sourceAudioCodec)
+    {
+        if (profile is null) throw new ArgumentNullException(nameof(profile));
+        if (!profile.CopyAudio) return false;
+        if (profile.Container != ContainerFormat.MP4) return true;
+        if (string.IsNullOrWhiteSpace(sourceAudioCodec)) return true;
+
+        string codec = sourceAudioCodec.Trim().ToLowerInvariant();
+        string[] incompatiblePrefixes = { "dts", "pcm", "flac", "vorbis", "truehd", "wma" };
+        foreach (string prefix in incompatiblePrefixes)
+        {
+            if (codec.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        }
+
+        return true;
+    }
+
+    public static bool ShouldAvoidHardwareDecode(string? videoCodec)
+    {
+        if (string.IsNullOrWhiteSpace(videoCodec)) return false;
+
+        return videoCodec.Trim().ToLowerInvariant() switch
+        {
+            "wmv1" or "wmv2" or "wmv3" or "vc1" or "vc-1" => true,
+            _ => false
+        };
+    }
+
     public static string GetCurrentPlatformRid()
     {
         var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
@@ -362,19 +390,9 @@ public class FFmpegService : IFFmpegService
             filterArgs = string.IsNullOrWhiteSpace(scaleFilter) ? "" : $"-vf \"{scaleFilter}\"";
         }
 
-        bool canDirectCopyAudio = profile.CopyAudio;
-        if (profile.CopyAudio && profile.Container == ContainerFormat.MP4)
-        {
-            if (!string.IsNullOrWhiteSpace(sourceInfo.AudioCodec))
-            {
-                string ac = sourceInfo.AudioCodec.ToLowerInvariant();
-                if (ac.Contains("dts") || ac.Contains("pcm") || ac.Contains("flac") || ac.Contains("vorbis") || ac.Contains("truehd"))
-                {
-                    canDirectCopyAudio = false;
-                }
-            }
-        }
-        string audioArgs = canDirectCopyAudio ? "-c:a copy" : "-c:a aac -b:a 192k";
+        string audioArgs = CanDirectCopyAudio(profile, sourceInfo.AudioCodec)
+            ? "-c:a copy"
+            : "-c:a aac -b:a 192k";
 
         string containerArgs = profile.Container == ContainerFormat.MP4 ? "-movflags +faststart" : "";
         string tagArgs = (profile.Codec == VideoCodecType.HEVC && profile.Container == ContainerFormat.MP4) ? "-tag:v hvc1" : "";
@@ -383,9 +401,10 @@ public class FFmpegService : IFFmpegService
             ? profile.HardwareDeviceId
             : "/dev/dri/renderD128";
 
+        bool avoidHardwareDecode = ShouldAvoidHardwareDecode(sourceInfo.VideoCodec);
         string hwaccelArgs = (activeVendor, OperatingSystem.IsWindows(), OperatingSystem.IsLinux()) switch
         {
-            (HardwareVendor.AMD, true, _) => "-hwaccel d3d11va",
+            (HardwareVendor.AMD, true, _) when !avoidHardwareDecode => "-hwaccel d3d11va",
             (HardwareVendor.AMD, _, true) => $"-vaapi_device {vaapiDevice}",
             (HardwareVendor.Intel, _, true) => $"-vaapi_device {vaapiDevice}",
             _ => ""
