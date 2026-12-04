@@ -23,11 +23,13 @@
 - [系统架构](#-系统架构)
 - [目录结构](#-目录结构)
 - [快速部署与运行](#-快速部署与运行)
+  - [最新发布包 v1.0.1](#最新发布包-v101)
   - [方式一：Docker Compose 一键部署（推荐 NAS / 飞牛OS / Linux 服务器）](#方式一docker-compose-一键部署推荐-nas--飞牛os--linux-服务器)
   - [方式二：Windows 桌面 GUI 客户端（本机 + 远程双模式）](#方式二windows-桌面-gui-客户端本机--远程双模式)
   - [方式三：注册为 Windows 系统服务（开机自启后台运行）](#方式三注册为-windows-系统服务开机自启后台运行)
   - [方式四：Android 原生 App 打包与安装](#方式四android-原生-app-打包与安装)
-  - [方式五：本地调试运行 Web WASM 版本](#方式五本地调试运行-web-wasm-版本)
+  - [方式五：Linux 桌面单文件程序](#方式五linux-桌面单文件程序)
+  - [方式六：本地调试运行 Web WASM 版本](#方式六本地调试运行-web-wasm-版本)
 - [操作说明](#-操作说明)
   - [1. 参数配置面板说明](#1-参数配置面板说明)
   - [2. 三种视频导入方式（Mode C + Samba）](#2-三种视频导入方式mode-c--samba)
@@ -44,7 +46,7 @@
 
 **APEX VIDEO TRANSLATOR** 旨在为个人工作站与家庭媒体服务器（如飞牛OS / Unraid / Synology / Windows 主机）提供高颜值、开箱即用的视频批量压缩与转码方案：
 
-- **一套 UI，四端运行**：基于 `Avalonia 12` + `Semi.Avalonia` 构建统一界面层（`VideoConverter.UI`），支持 **Windows 桌面版**、**Android 原生 APK**、**WebAssembly 网页端**，桌面版更可随时在「本机转码」与「远程服务器遥控 UI」之间一键切换。
+- **一套 UI，五端运行**：基于 `Avalonia 12` + `Semi.Avalonia` 构建统一界面层（`VideoConverter.UI`），支持 **Windows 桌面版**、**Linux 桌面版**、**Android 原生 APK**、**WebAssembly 网页端** 与 **Docker/Web 服务端**，桌面版更可随时在「本机转码」与「远程服务器遥控 UI」之间一键切换。
 - **算力留在服务端，重启不丢任务**：Web / Android / 远程桌面模式下，后台通过 `ASP.NET Core + SignalR` 实时推送进度；服务或 Docker 容器更新重启时自动持久化队列与总进度，重启后自动恢复列表并续跑未完成任务。
 - **开箱即用，零繁琐依赖**：自动识别所在操作系统与 CPU 架构，自动下载对应平台的 FFmpeg 转码核心及所需动态链接库（Windows `.dll` / Linux `lib/*.so*`）。
 
@@ -68,8 +70,9 @@
 - **低码率自动跳过**：开启后若目标预估码率高于原片码率，自动跳过转换并标记为「已跳过」，避免无意义的体积膨胀。
 - **实时码率预估**：拖动 CRF 滑块（16~36）或一键预设档位（18/21/24/28/32）时，动态结合编码格式与目标分辨率估算输出码率。
 
-### 4. 桌面双模式 + Android 原生 App + 响应式移动端网页
-- **桌面双模式（[VideoConverter.Desktop](file:///d:/Projects/VideoConverter/src/VideoConverter.Desktop/VideoConverter.Desktop.csproj)）**：既可直接调用本机 GPU/CPU 转码本地文件，也可以点击右上角服务器入口添加并切换多台远程服务器作为遥控客户端使用。
+### 4. Windows/Linux 桌面双模式 + Android 原生 App + 响应式移动端网页
+- **Windows 桌面双模式（[VideoConverter.Desktop](file:///d:/Projects/VideoConverter/src/VideoConverter.Desktop/VideoConverter.Desktop.csproj)）**：既可直接调用本机 GPU/CPU 转码本地文件，也可以点击右上角服务器入口添加并切换多台远程服务器作为遥控客户端使用。
+- **Linux 桌面单文件（[VideoConverter.LinuxDesktop](file:///d:/Projects/VideoConverter/src/VideoConverter.LinuxDesktop/VideoConverter.LinuxDesktop.csproj)）**：基于 `linux-x64` 自包含单文件发布，复用同一套桌面宿主逻辑，支持本机转码与远程服务器双模式。
 - **Android 原生 App（[VideoConverter.Android](file:///d:/Projects/VideoConverter/src/VideoConverter.Android/VideoConverter.Android.csproj)）**：基于 `Avalonia.Android` 构建（支持 Android 7.0 ~ Android 15/ColorOS），秒开无需加载 WASM，支持多服务器地址保存、连通性测试与一键切换。
 - **响应式与手势滚动**：整页支持纵向惯性滚动、配置卡片 `4×1 / 2×2 / 1×4` 自动断点换行、任务表横向平滑滑动；支持列表多选、反选、批量删除与按状态筛选，转换时列表自动滚动定位到当前任务行。
 
@@ -119,6 +122,7 @@ flowchart LR
 ```text
 VideoConverter/
 ├── VideoConverter.slnx                     # .NET 10 多项目解决方案
+├── Directory.Build.props                   # 全局版本配置 (当前 1.0.1)
 ├── Dockerfile                              # 多阶段构建 (WASM + ASP.NET Core Linux 运行时)
 ├── docker-compose.yml                      # Docker Compose 编排模板
 ├── sample_test.mp4                         # 集成测试样例视频
@@ -131,9 +135,10 @@ VideoConverter/
 │   ├── VideoConverter.Engine.Local/        # FFmpeg 探测/转码/自动下载、硬件检测、进程挂起、SMB、队列持久化
 │   ├── VideoConverter.UI/                  # 共享 Avalonia 界面 (MainView)、ViewModels、响应式布局与字体
 │   ├── VideoConverter.Desktop/             # Windows 桌面宿主 (支持本机引擎与远程服务器双模式切换)
+│   ├── VideoConverter.LinuxDesktop/        # Linux x64 桌面宿主 (单文件自包含发布)
 │   ├── VideoConverter.Android/             # Android 原生客户端宿主 (APK 打包、多服务器管理)
 │   ├── VideoConverter.Web.Server/          # Web/Windows 服务后端 (REST API、SignalR Hub、托管 WASM)
-│   └── VideoConverter.Web.Client/          # Avalonia.Browser WebAssembly 前端宿主
+│   └── VideoConverter.Web.Client/          # Avalonia.Browser WebAssembly 前端宿主 (AOT 编译)
 └── tests/
     └── VideoConverter.Tests/               # xUnit 单元测试与 Web.Server 集成测试
 ```
@@ -141,6 +146,26 @@ VideoConverter/
 ---
 
 ## 🚀 快速部署与运行
+
+### 最新发布包 v1.0.1
+
+GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.1>
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `ApexVideoConverter-v1.0.1-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
+| Android | `ApexVideoConverter-v1.0.1-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
+| Linux x64 | `ApexVideoConverter-v1.0.1-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
+
+Linux 桌面程序使用方式：
+
+```bash
+tar -xzf ApexVideoConverter-v1.0.1-linux-x64.tar.gz
+chmod +x ApexVideoConverter
+./ApexVideoConverter
+```
+
+---
 
 ### 方式一：Docker Compose 一键部署（推荐 NAS / 飞牛OS / Linux 服务器）
 
@@ -232,7 +257,24 @@ adb install -r dist\ApexVideoConverter-Android15-Signed.apk
 
 ---
 
-### 方式五：本地调试运行 Web WASM 版本
+### 方式五：Linux 桌面单文件程序
+
+> 前置要求：Linux x64 桌面环境；推荐系统已安装 `ffmpeg`，否则程序会尝试自动下载。
+
+- **本地发布**：
+```bash
+dotnet publish src/VideoConverter.LinuxDesktop/VideoConverter.LinuxDesktop.csproj -c Release -o dist/linux-x64
+chmod +x dist/linux-x64/ApexVideoConverter
+./dist/linux-x64/ApexVideoConverter
+```
+- **产物位置**：`dist/linux-x64/ApexVideoConverter`
+- **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.1`。
+
+> LinuxDesktop 项目复用现有 Desktop 宿主逻辑，支持本机引擎与远程服务器双模式，保持与 Windows 桌面端一致的功能体验。
+
+---
+
+### 方式六：本地调试运行 Web WASM 版本
 
 1. 安装 `.NET WebAssembly` 工作负载（仅首次需要）：
 ```powershell
@@ -249,6 +291,8 @@ $env:VIDEOCONVERTER_MEDIA_ROOTS="D:\Projects\VideoConverter"
 dotnet run -c Release --project src/VideoConverter.Web.Server/VideoConverter.Web.Server.csproj -- --contentRoot "src/VideoConverter.Web.Server"
 ```
 3. 打开浏览器访问 `http://localhost:5080`。
+
+> `VideoConverter.Web.Client.csproj` 当前已启用 `RunAOTCompilation=true`。AOT 会增大 WASM 包体积，但可降低 UI 事件处理与 SignalR 消息消费时的托管代码开销；如需回退，移除该属性即可。
 
 ---
 
@@ -312,7 +356,7 @@ dotnet run -c Release --project src/VideoConverter.Web.Server/VideoConverter.Web
 # 编译核心、桌面与服务端解决方案
 dotnet build VideoConverter.slnx
 
-# 运行全套单元测试与 Web.Server 集成测试（当前共 50 项测试）
+# 运行全套单元测试与 Web.Server 集成测试（当前共 65 项测试）
 dotnet test tests/VideoConverter.Tests/VideoConverter.Tests.csproj
 ```
 
