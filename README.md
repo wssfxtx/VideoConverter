@@ -171,14 +171,14 @@ chmod +x ApexVideoConverter
 ### 方式一：Docker Hub 镜像一键安装（推荐）
 
 > 前置要求：目标主机已安装 Docker 与 Docker Compose v2。无需克隆仓库或安装 .NET SDK。
-> 镜像地址：`wssfxtx/videoconverter`（`latest` 跟随 `main` 分支，版本标签跟随 `v*` 标签）。
+> 镜像地址：`guyuefeng/videoconverter`（`latest` 跟随 `main` 分支，版本标签跟随 `v*` 标签）。
 
 1. 在服务器上新建 `docker-compose.yml`：
 
 ```yaml
 services:
   videoconverter:
-    image: wssfxtx/videoconverter:latest
+    image: guyuefeng/videoconverter:latest
     container_name: apex-video-converter
     ports:
       - "8080:8080"
@@ -217,10 +217,10 @@ docker run -d --name apex-video-converter -p 8080:8080 \
   -v "$PWD/ffmpeg:/app/ffmpeg" \
   --device /dev/dri:/dev/dri \
   --restart unless-stopped \
-  wssfxtx/videoconverter:latest
+  guyuefeng/videoconverter:latest
 ```
 
-> 固定版本可使用 `wssfxtx/videoconverter:<版本号>` 这类标签（由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
+> 固定版本可使用 `guyuefeng/videoconverter:<版本号>` 这类标签（由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
 
 ---
 

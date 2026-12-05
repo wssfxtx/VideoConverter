@@ -1,7 +1,7 @@
 services:
   videoconverter-web:
     # 从 Docker Hub 拉取预构建镜像
-    image: wssfxtx/videoconverter:latest
+    image: guyuefeng/videoconverter:latest
     # 如需从本地源码构建，可注释上面的 image 行并取消下面注释：
     # build:
     #   context: .

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: wssfxtx/videoconverter
+  IMAGE_NAME: guyuefeng/videoconverter
 
 jobs:
   build-and-push:
