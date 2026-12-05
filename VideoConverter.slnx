@@ -7,7 +7,6 @@
     <Project Path="src/VideoConverter.Desktop/VideoConverter.Desktop.csproj" />
     <Project Path="src/VideoConverter.Web.Server/VideoConverter.Web.Server.csproj" />
     <Project Path="src/VideoConverter.Web.Client/VideoConverter.Web.Client.csproj" />
-    <Project Path="src/VideoConverter.LinuxDesktop/VideoConverter.LinuxDesktop.csproj" />
     <Project Path="src/VideoConverter.RemoteClient/VideoConverter.RemoteClient.csproj" />
   </Folder>
   <Folder Name="/tests/">

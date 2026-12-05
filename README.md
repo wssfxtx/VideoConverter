@@ -24,12 +24,13 @@
 - [目录结构](#-目录结构)
 - [快速部署与运行](#-快速部署与运行)
   - [最新发布包 v1.0.1](#最新发布包-v101)
-  - [方式一：Docker Compose 一键部署（推荐 NAS / 飞牛OS / Linux 服务器）](#方式一docker-compose-一键部署推荐-nas--飞牛os--linux-服务器)
-  - [方式二：Windows 桌面 GUI 客户端（本机 + 远程双模式）](#方式二windows-桌面-gui-客户端本机--远程双模式)
-  - [方式三：注册为 Windows 系统服务（开机自启后台运行）](#方式三注册为-windows-系统服务开机自启后台运行)
-  - [方式四：Android 原生 App 打包与安装](#方式四android-原生-app-打包与安装)
-  - [方式五：Linux 桌面单文件程序](#方式五linux-桌面单文件程序)
-  - [方式六：本地调试运行 Web WASM 版本](#方式六本地调试运行-web-wasm-版本)
+  - [方式一：Docker Hub 镜像一键安装（推荐）](#方式一docker-hub-镜像一键安装推荐)
+  - [方式二：本地源码构建 Docker 镜像](#方式二本地源码构建-docker-镜像)
+  - [方式三：Windows 桌面 GUI 客户端（本机 + 远程双模式）](#方式三windows-桌面-gui-客户端本机--远程双模式)
+  - [方式四：注册为 Windows 系统服务（开机自启后台运行）](#方式四注册为-windows-系统服务开机自启后台运行)
+  - [方式五：Android 原生 App 打包与安装](#方式五android-原生-app-打包与安装)
+  - [方式六：Linux / macOS 桌面单文件程序](#方式六linux--macos-桌面单文件程序)
+  - [方式七：本地调试运行 Web WASM 版本](#方式七本地调试运行-web-wasm-版本)
 - [操作说明](#-操作说明)
   - [1. 参数配置面板说明](#1-参数配置面板说明)
   - [2. 三种视频导入方式（Mode C + Samba）](#2-三种视频导入方式mode-c--samba)
@@ -46,7 +47,7 @@
 
 **APEX VIDEO TRANSLATOR** 旨在为个人工作站与家庭媒体服务器（如飞牛OS / Unraid / Synology / Windows 主机）提供高颜值、开箱即用的视频批量压缩与转码方案：
 
-- **一套 UI，五端运行**：基于 `Avalonia 12` + `Semi.Avalonia` 构建统一界面层（`VideoConverter.UI`），支持 **Windows 桌面版**、**Linux 桌面版**、**Android 原生 APK**、**WebAssembly 网页端** 与 **Docker/Web 服务端**，桌面版更可随时在「本机转码」与「远程服务器遥控 UI」之间一键切换。
+- **一套 UI，多端运行**：基于 `Avalonia 12` + `Semi.Avalonia` 构建统一界面层（`VideoConverter.UI`），支持 **跨平台桌面版（同一个 `VideoConverter.Desktop` 项目按 RID 发布 Windows / Linux / macOS）**、**Android 原生 APK**、**WebAssembly 网页端** 与 **Docker/Web 服务端**，桌面版更可随时在「本机转码」与「远程服务器遥控 UI」之间一键切换。
 - **算力留在服务端，重启不丢任务**：Web / Android / 远程桌面模式下，后台通过 `ASP.NET Core + SignalR` 实时推送进度；服务或 Docker 容器更新重启时自动持久化队列与总进度，重启后自动恢复列表并续跑未完成任务。
 - **开箱即用，零繁琐依赖**：自动识别所在操作系统与 CPU 架构，自动下载对应平台的 FFmpeg 转码核心及所需动态链接库（Windows `.dll` / Linux `lib/*.so*`）。
 
@@ -70,9 +71,9 @@
 - **低码率自动跳过**：开启后若目标预估码率高于原片码率，自动跳过转换并标记为「已跳过」，避免无意义的体积膨胀。
 - **实时码率预估**：拖动 CRF 滑块（16~36）或一键预设档位（18/21/24/28/32）时，动态结合编码格式与目标分辨率估算输出码率。
 
-### 4. Windows/Linux 桌面双模式 + Android 原生 App + 响应式移动端网页
-- **Windows 桌面双模式（[VideoConverter.Desktop](file:///d:/Projects/VideoConverter/src/VideoConverter.Desktop/VideoConverter.Desktop.csproj)）**：既可直接调用本机 GPU/CPU 转码本地文件，也可以点击右上角服务器入口添加并切换多台远程服务器作为遥控客户端使用。
-- **Linux 桌面单文件（[VideoConverter.LinuxDesktop](file:///d:/Projects/VideoConverter/src/VideoConverter.LinuxDesktop/VideoConverter.LinuxDesktop.csproj)）**：基于 `linux-x64` 自包含单文件发布，复用同一套桌面宿主逻辑，支持本机转码与远程服务器双模式。
+### 4. 跨平台桌面双模式 + Android 原生 App + 响应式移动端网页
+- **跨平台桌面宿主（[VideoConverter.Desktop](file:///d:/Projects/VideoConverter/src/VideoConverter.Desktop/VideoConverter.Desktop.csproj)）**：通过 `UsePlatformDetect()` 自动适配 Win32 / X11 / macOS 后端；既可直接调用本机 GPU/CPU 转码本地文件，也可以点击右上角服务器入口添加并切换多台远程服务器作为遥控客户端使用。
+- **按 RID 发布单文件**：同一个项目使用 `dotnet publish -r win-x64` / `-r linux-x64` / `-r linux-arm64` / `-r osx-arm64` 即可生成各平台自包含单文件，无需为 Linux 单独维护项目。
 - **Android 原生 App（[VideoConverter.Android](file:///d:/Projects/VideoConverter/src/VideoConverter.Android/VideoConverter.Android.csproj)）**：基于 `Avalonia.Android` 构建（支持 Android 7.0 ~ Android 15/ColorOS），秒开无需加载 WASM，支持多服务器地址保存、连通性测试与一键切换。
 - **响应式与手势滚动**：整页支持纵向惯性滚动、配置卡片 `4×1 / 2×2 / 1×4` 自动断点换行、任务表横向平滑滑动；支持列表多选、反选、批量删除与按状态筛选，转换时列表自动滚动定位到当前任务行。
 
@@ -88,7 +89,7 @@
 ```mermaid
 flowchart LR
     subgraph Clients["统一前端 (VideoConverter.UI)"]
-        Desktop["Windows 桌面端<br/>(VideoConverter.Desktop)"]
+        Desktop["跨平台桌面端<br/>(VideoConverter.Desktop)"]
         Android["Android 原生 App<br/>(VideoConverter.Android)"]
         Wasm["浏览器 WASM 前端<br/>(VideoConverter.Web.Client)"]
     end
@@ -124,7 +125,8 @@ VideoConverter/
 ├── VideoConverter.slnx                     # .NET 10 多项目解决方案
 ├── Directory.Build.props                   # 全局版本配置 (当前 1.0.1)
 ├── Dockerfile                              # 多阶段构建 (WASM + ASP.NET Core Linux 运行时)
-├── docker-compose.yml                      # Docker Compose 编排模板
+├── docker-compose.yml                      # Docker Compose 编排模板 (默认拉取 Docker Hub 镜像)
+├── .github/workflows/docker-publish.yml    # 推送 main / v* 标签时自动构建并发布 Docker Hub 镜像
 ├── sample_test.mp4                         # 集成测试样例视频
 ├── scripts/
 │   ├── install-windows-service.ps1/.bat    # 一键发布并注册为 Windows 系统服务
@@ -134,8 +136,7 @@ VideoConverter/
 │   ├── VideoConverter.RemoteClient/        # 共享 HTTP + SignalR 远程客户端 (Web 与 Android / Desktop 共用)
 │   ├── VideoConverter.Engine.Local/        # FFmpeg 探测/转码/自动下载、硬件检测、进程挂起、SMB、队列持久化
 │   ├── VideoConverter.UI/                  # 共享 Avalonia 界面 (MainView)、ViewModels、响应式布局与字体
-│   ├── VideoConverter.Desktop/             # Windows 桌面宿主 (支持本机引擎与远程服务器双模式切换)
-│   ├── VideoConverter.LinuxDesktop/        # Linux x64 桌面宿主 (单文件自包含发布)
+│   ├── VideoConverter.Desktop/             # 跨平台桌面宿主 (UsePlatformDetect + RID 发布，本机/远程双模式)
 │   ├── VideoConverter.Android/             # Android 原生客户端宿主 (APK 打包、多服务器管理)
 │   ├── VideoConverter.Web.Server/          # Web/Windows 服务后端 (REST API、SignalR Hub、托管 WASM)
 │   └── VideoConverter.Web.Client/          # Avalonia.Browser WebAssembly 前端宿主 (AOT 编译)
@@ -167,7 +168,63 @@ chmod +x ApexVideoConverter
 
 ---
 
-### 方式一：Docker Compose 一键部署（推荐 NAS / 飞牛OS / Linux 服务器）
+### 方式一：Docker Hub 镜像一键安装（推荐）
+
+> 前置要求：目标主机已安装 Docker 与 Docker Compose v2。无需克隆仓库或安装 .NET SDK。
+> 镜像地址：`wssfxtx/videoconverter`（`latest` 跟随 `main` 分支，版本标签跟随 `v*` 标签）。
+
+1. 在服务器上新建 `docker-compose.yml`：
+
+```yaml
+services:
+  videoconverter:
+    image: wssfxtx/videoconverter:latest
+    container_name: apex-video-converter
+    ports:
+      - "8080:8080"
+    environment:
+      - ASPNETCORE_URLS=http://+:8080
+      - VIDEOCONVERTER_MEDIA_ROOTS=/media
+      - VIDEOCONVERTER_UPLOAD_DIR=/data/_uploads
+      - VIDEOCONVERTER_CONFIG_DIR=/app/config
+    volumes:
+      - "/vol2/1000/media2/视频:/media"   # 替换为你的宿主机视频目录
+      - "./uploads:/data/_uploads"        # 浏览器上传临时目录
+      - "./config:/app/config"            # 持久化 settings.json、Samba 配置与断点队列 queue_state.json
+      - "./ffmpeg:/app/ffmpeg"            # 持久化自动下载的 Linux FFmpeg 与链接库
+    devices:
+      - "/dev/dri:/dev/dri"               # 可选：透传 Intel / AMD 核显用于硬件加速
+    restart: unless-stopped
+```
+
+2. 拉取镜像并后台启动：
+
+```bash
+mkdir -p uploads config ffmpeg
+docker compose pull
+docker compose up -d
+```
+
+3. 浏览器访问 `http://<服务器IP>:8080`。容器首次启动后会自动下载 FFmpeg 及 `lib/*.so*` 至 `./ffmpeg`。
+
+也可不使用 Compose，直接运行：
+
+```bash
+docker run -d --name apex-video-converter -p 8080:8080 \
+  -v "/vol2/1000/media2/视频:/media" \
+  -v "$PWD/uploads:/data/_uploads" \
+  -v "$PWD/config:/app/config" \
+  -v "$PWD/ffmpeg:/app/ffmpeg" \
+  --device /dev/dri:/dev/dri \
+  --restart unless-stopped \
+  wssfxtx/videoconverter:latest
+```
+
+> 固定版本可使用 `wssfxtx/videoconverter:<版本号>` 这类标签（由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
+
+---
+
+### 方式二：本地源码构建 Docker 镜像
 
 > 前置要求：目标主机已安装 Docker 与 Docker Compose v2。
 
@@ -206,7 +263,7 @@ docker compose up -d --build
 
 ---
 
-### 方式二：Windows 桌面 GUI 客户端（本机 + 远程双模式）
+### 方式三：Windows 桌面 GUI 客户端（本机 + 远程双模式）
 
 > 前置要求：[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（Windows x64 / arm64）。
 
@@ -216,13 +273,13 @@ dotnet run --project src/VideoConverter.Desktop/VideoConverter.Desktop.csproj
 ```
 - **发布单文件独立可执行程序**：
 ```powershell
-dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -o dist/desktop-win-x64
+dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -r win-x64 -o dist/desktop-win-x64
 ```
   > 桌面端默认以 **本机引擎** 运行；点击顶部标题栏右侧 **「本机引擎」** 按钮即可添加并切换多台远程服务器（如 `http://10.0.0.4:8080`），也可随时切回本机。
 
 ---
 
-### 方式三：注册为 Windows 系统服务（开机自启后台运行）
+### 方式四：注册为 Windows 系统服务（开机自启后台运行）
 
 适合把一台闲置 Windows 主机长期作为局域网转码服务器（提供 Web 页面及桌面/手机端远程连接）：
 
@@ -236,7 +293,7 @@ dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Relea
 
 ---
 
-### 方式四：Android 原生 App 打包与安装
+### 方式五：Android 原生 App 打包与安装
 
 > 前置要求：`dotnet workload install android`、JDK 17+ 与 Android SDK（已在 `VideoConverter.Android.csproj` 中兼容 `D:\Android\sdk` 与 `D:\Android\jdk`）。
 
@@ -257,24 +314,25 @@ adb install -r dist\ApexVideoConverter-Android15-Signed.apk
 
 ---
 
-### 方式五：Linux 桌面单文件程序
+### 方式六：Linux / macOS 桌面单文件程序
 
-> 前置要求：Linux x64 桌面环境；推荐系统已安装 `ffmpeg`，否则程序会尝试自动下载。
+> 前置要求：目标平台桌面环境；推荐系统已安装 `ffmpeg`，否则程序会尝试自动下载。
 
-- **本地发布**：
+- **本地发布（Linux x64）**：
 ```bash
-dotnet publish src/VideoConverter.LinuxDesktop/VideoConverter.LinuxDesktop.csproj -c Release -o dist/linux-x64
-chmod +x dist/linux-x64/ApexVideoConverter
-./dist/linux-x64/ApexVideoConverter
+dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -r linux-x64 -o dist/desktop-linux-x64
+chmod +x dist/desktop-linux-x64/VideoConverter.Desktop
+./dist/desktop-linux-x64/VideoConverter.Desktop
 ```
-- **产物位置**：`dist/linux-x64/ApexVideoConverter`
+- **其他架构**：将 `-r` 改为 `linux-arm64`、`osx-x64` 或 `osx-arm64` 即可，项目会在 `Program.cs` 中通过 `UsePlatformDetect()` 自动适配对应桌面后端。
+- **产物位置**：`dist/desktop-linux-x64/VideoConverter.Desktop`（单文件自包含程序）
 - **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.1`。
 
-> LinuxDesktop 项目复用现有 Desktop 宿主逻辑，支持本机引擎与远程服务器双模式，保持与 Windows 桌面端一致的功能体验。
+> Linux / macOS 与 Windows 共用同一个 `VideoConverter.Desktop` 项目，均支持本机引擎与远程服务器双模式，无需单独维护 Linux 桌面项目。
 
 ---
 
-### 方式六：本地调试运行 Web WASM 版本
+### 方式七：本地调试运行 Web WASM 版本
 
 1. 安装 `.NET WebAssembly` 工作负载（仅首次需要）：
 ```powershell
@@ -361,6 +419,8 @@ dotnet test tests/VideoConverter.Tests/VideoConverter.Tests.csproj
 ```
 
 测试套件覆盖分辨率等比计算、文件发现规则、硬件探测、OS 特定 FFmpeg 包与链接库探测、端到端 HEVC/H.264 转码与硬件失败自动回退 CPU、重启队列与进度恢复、多服务器 Samba 持久化与拉取/回传/删源流程，以及 Web.Server REST API 集成测试。
+
+镜像发布由 `.github/workflows/docker-publish.yml` 自动完成：推送到 `main` 分支会发布 `latest`，推送 `v*` 标签会发布对应版本标签。使用前需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`（Docker Hub Access Token）。
 
 ---
 

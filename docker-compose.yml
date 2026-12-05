@@ -1,8 +1,11 @@
 services:
   videoconverter-web:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # 从 Docker Hub 拉取预构建镜像
+    image: wssfxtx/videoconverter:latest
+    # 如需从本地源码构建，可注释上面的 image 行并取消下面注释：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: apex-video-converter
     ports:
       - "8080:8080"

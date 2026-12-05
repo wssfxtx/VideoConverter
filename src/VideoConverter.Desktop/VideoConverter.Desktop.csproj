@@ -8,24 +8,27 @@
     <ApplicationIcon>..\VideoConverter.UI\Assets\avalonia-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' != ''">
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishDebugSymbols>false</PublishDebugSymbols>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
   </PropertyGroup>
 
-  <ItemGroup Condition="Exists('..\..\ffmpeg\win-x64\ffmpeg.exe')">
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux')) or ('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('linux-')))">
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.4" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\ffmpeg\win-x64\ffmpeg.exe') and (($([MSBuild]::IsOSPlatform('Windows')) and '$(RuntimeIdentifier)' == '') or ('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))))">
     <None Include="..\..\ffmpeg\win-x64\ffmpeg.exe" Link="ffmpeg.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </None>
   </ItemGroup>
-  <ItemGroup Condition="Exists('..\..\ffmpeg\win-x64\ffprobe.exe')">
+  <ItemGroup Condition="Exists('..\..\ffmpeg\win-x64\ffprobe.exe') and (($([MSBuild]::IsOSPlatform('Windows')) and '$(RuntimeIdentifier)' == '') or ('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))))">
     <None Include="..\..\ffmpeg\win-x64\ffprobe.exe" Link="ffprobe.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

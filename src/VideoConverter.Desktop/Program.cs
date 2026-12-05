@@ -28,20 +28,7 @@ sealed class Program
         {
             var resolution = new ResolutionService();
             var settingsService = new AppSettingsService();
-            var capabilities = new PlatformCapabilities
-            {
-                SupportsLocalFilePaths = true,
-                SupportsFolderPicker = true,
-                SupportsLocalFolderOpen = OperatingSystem.IsWindows() || OperatingSystem.IsLinux(),
-                SupportsCustomFFmpegPicker = true,
-                SupportsBrowserUpload = false,
-                SupportsServerDirectoryBrowser = false,
-                SupportsDownloadOutput = false,
-                SupportsWindowChrome = true,
-                SupportsSamba = true,
-                SupportsServerSwitch = true,
-                PlatformLabel = RuntimeInformation.OSDescription
-            };
+            var capabilities = CreateDesktopCapabilities();
 
             var fileDiscovery = new FileDiscoveryService();
             var localBackend = new LocalTranscodeBackend(
@@ -77,6 +64,28 @@ sealed class Program
         };
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    }
+
+    private static PlatformCapabilities CreateDesktopCapabilities()
+    {
+        bool supportsLocalFolderOpen = OperatingSystem.IsWindows()
+            || OperatingSystem.IsLinux()
+            || OperatingSystem.IsMacOS();
+
+        return new PlatformCapabilities
+        {
+            SupportsLocalFilePaths = true,
+            SupportsFolderPicker = true,
+            SupportsLocalFolderOpen = supportsLocalFolderOpen,
+            SupportsCustomFFmpegPicker = true,
+            SupportsBrowserUpload = false,
+            SupportsServerDirectoryBrowser = false,
+            SupportsDownloadOutput = false,
+            SupportsWindowChrome = true,
+            SupportsSamba = true,
+            SupportsServerSwitch = true,
+            PlatformLabel = $"Desktop · {RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})"
+        };
     }
 
     public static AppBuilder BuildAvaloniaApp()
