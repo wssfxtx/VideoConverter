@@ -35,7 +35,7 @@ jobs:
       - name: Package Windows x64
         run: |
           cd artifacts/win
-          zip -r ../ApexVideoConverter-${VERSION}-win-x64.zip .
+          zip -r ../ApexVideoConverter-v${VERSION}-win-x64.zip .
 
       - name: Publish Linux x64
         run: dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -r linux-x64 -o artifacts/linux
@@ -43,13 +43,13 @@ jobs:
       - name: Package Linux x64
         run: |
           cd artifacts/linux
-          tar -czf ../ApexVideoConverter-${VERSION}-linux-x64.tar.gz .
+          tar -czf ../ApexVideoConverter-v${VERSION}-linux-x64.tar.gz .
 
       - name: Publish Android debug APK
         run: dotnet publish src/VideoConverter.Android/VideoConverter.Android.csproj -c Debug -f net10.0-android -p:AndroidPackageFormat=apk -o artifacts/android
 
       - name: Rename APK
-        run: cp artifacts/android/com.apex.videoconverter-Signed.apk artifacts/ApexVideoConverter-${VERSION}-android-debug.apk
+        run: cp artifacts/android/com.apex.videoconverter-Signed.apk artifacts/ApexVideoConverter-v${VERSION}-android-debug.apk
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -61,8 +61,8 @@ jobs:
 
             - 桌面端与 Android 启动时自动检测 GitHub 新版本，发现后可直接下载对应平台安装包
             - 主界面标题栏与底部状态栏固定，仅中间内容区域滚动
-            - Docker 镜像：`guyuefeng/videoconverter:${{ env.VERSION }}`
+            - Docker 镜像：`guyuefeng/videoconverter:v${{ env.VERSION }}`
           files: |
-            artifacts/ApexVideoConverter-${{ env.VERSION }}-win-x64.zip
-            artifacts/ApexVideoConverter-${{ env.VERSION }}-linux-x64.tar.gz
-            artifacts/ApexVideoConverter-${{ env.VERSION }}-android-debug.apk
+            artifacts/ApexVideoConverter-v${{ env.VERSION }}-win-x64.zip
+            artifacts/ApexVideoConverter-v${{ env.VERSION }}-linux-x64.tar.gz
+            artifacts/ApexVideoConverter-v${{ env.VERSION }}-android-debug.apk

@@ -23,7 +23,7 @@
 - [系统架构](#-系统架构)
 - [目录结构](#-目录结构)
 - [快速部署与运行](#-快速部署与运行)
-  - [最新发布包 v1.0.2](#最新发布包-v102)
+  - [最新发布包 v1.0.3](#最新发布包-v103)
   - [方式一：Docker Hub 镜像一键安装（推荐）](#方式一docker-hub-镜像一键安装推荐)
   - [方式二：本地源码构建 Docker 镜像](#方式二本地源码构建-docker-镜像)
   - [方式三：Windows 桌面 GUI 客户端（本机 + 远程双模式）](#方式三windows-桌面-gui-客户端本机--远程双模式)
@@ -149,20 +149,20 @@ VideoConverter/
 
 ## 🚀 快速部署与运行
 
-### 最新发布包 v1.0.2
+### 最新发布包 v1.0.3
 
-GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.2>
+GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.3>
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `ApexVideoConverter-v1.0.2-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
-| Android | `ApexVideoConverter-v1.0.2-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
-| Linux x64 | `ApexVideoConverter-v1.0.2-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
+| Windows x64 | `ApexVideoConverter-v1.0.3-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
+| Android | `ApexVideoConverter-v1.0.3-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
+| Linux x64 | `ApexVideoConverter-v1.0.3-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
 
 Linux 桌面程序使用方式：
 
 ```bash
-tar -xzf ApexVideoConverter-v1.0.2-linux-x64.tar.gz
+tar -xzf ApexVideoConverter-v1.0.3-linux-x64.tar.gz
 chmod +x ApexVideoConverter
 ./ApexVideoConverter
 ```
@@ -221,7 +221,7 @@ docker run -d --name apex-video-converter -p 8080:8080 \
   guyuefeng/videoconverter:latest
 ```
 
-> 固定版本可使用 `guyuefeng/videoconverter:v<版本号>` 这类标签（例如 `v1.0.2`，由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
+> 固定版本可使用 `guyuefeng/videoconverter:v<版本号>` 这类标签（例如 `v1.0.3`，由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
 
 ---
 
