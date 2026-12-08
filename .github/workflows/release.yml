@@ -1,0 +1,68 @@
+name: Create GitHub Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: contains(github.event.head_commit.message, '[release]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Read version
+        run: |
+          VERSION=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Android workload
+        run: dotnet workload install android
+
+      - name: Publish Windows x64
+        run: dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -r win-x64 -o artifacts/win
+
+      - name: Package Windows x64
+        run: |
+          cd artifacts/win
+          zip -r ../ApexVideoConverter-${VERSION}-win-x64.zip .
+
+      - name: Publish Linux x64
+        run: dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Release -r linux-x64 -o artifacts/linux
+
+      - name: Package Linux x64
+        run: |
+          cd artifacts/linux
+          tar -czf ../ApexVideoConverter-${VERSION}-linux-x64.tar.gz .
+
+      - name: Publish Android debug APK
+        run: dotnet publish src/VideoConverter.Android/VideoConverter.Android.csproj -c Debug -f net10.0-android -p:AndroidPackageFormat=apk -o artifacts/android
+
+      - name: Rename APK
+        run: cp artifacts/android/com.apex.videoconverter-Signed.apk artifacts/ApexVideoConverter-${VERSION}-android-debug.apk
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          body: |
+            ## v${{ env.VERSION }}
+
+            - 桌面端与 Android 启动时自动检测 GitHub 新版本，发现后可直接下载对应平台安装包
+            - 主界面标题栏与底部状态栏固定，仅中间内容区域滚动
+            - Docker 镜像：`guyuefeng/videoconverter:${{ env.VERSION }}`
+          files: |
+            artifacts/ApexVideoConverter-${{ env.VERSION }}-win-x64.zip
+            artifacts/ApexVideoConverter-${{ env.VERSION }}-linux-x64.tar.gz
+            artifacts/ApexVideoConverter-${{ env.VERSION }}-android-debug.apk
