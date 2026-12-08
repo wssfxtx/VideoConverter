@@ -156,7 +156,7 @@ GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.3>
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
 | Windows x64 | `ApexVideoConverter-v1.0.3-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
-| Android | `ApexVideoConverter-v1.0.3-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
+| Android | `ApexVideoConverter-v1.0.3-android.apk` | 正式签名 APK，可直接安装（需卸载旧签名版本） |
 | Linux x64 | `ApexVideoConverter-v1.0.3-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
 
 Linux 桌面程序使用方式：
@@ -300,15 +300,9 @@ dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Relea
 >
 > 注意：不要直接分发 `dotnet build` 生成的 Debug APK。Fast Deployment 模式不会把程序集完整打进 APK，安装到其它设备后会在启动时报 `No assemblies found ... Assuming this is part of Fast Deployment` 并闪退。项目已设置 `EmbedAssembliesIntoApk=true` 强制嵌入程序集，仍应优先使用下面的 `dotnet publish` Release 签名包。
 
-1. **发布并签名 APK**（支持 Android 7.0 ~ Android 15+）：
+1. **发布并签名 APK**（支持 Android 7.0 ~ Android 15+，使用仓库固定密钥库 `src/VideoConverter.Android/apex-app.keystore`，本地与 CI 签名一致）：
 ```powershell
-dotnet publish src/VideoConverter.Android/VideoConverter.Android.csproj -c Release -f net10.0-android `
-  -p:AndroidPackageFormat=apk `
-  -p:AndroidKeyStore=true `
-  -p:AndroidSigningKeyStore="D:\Android\apex-release.keystore" `
-  -p:AndroidSigningKeyAlias=apex `
-  -p:AndroidSigningKeyPass="你的密码" `
-  -p:AndroidSigningStorePass="你的密码"
+dotnet publish src/VideoConverter.Android/VideoConverter.Android.csproj -c Release -f net10.0-android -p:AndroidPackageFormat=apk -o dist/android
 ```
 2. **安装到手机**：将生成的 `*-Signed.apk` 发送至手机安装，或通过 ADB 安装：
 ```powershell
