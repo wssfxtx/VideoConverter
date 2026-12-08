@@ -221,7 +221,7 @@ docker run -d --name apex-video-converter -p 8080:8080 \
   guyuefeng/videoconverter:latest
 ```
 
-> 固定版本可使用 `guyuefeng/videoconverter:<版本号>` 这类标签（由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
+> 固定版本可使用 `guyuefeng/videoconverter:v<版本号>` 这类标签（例如 `v1.0.2`，由推送 `v*` 标签触发发布），避免 `latest` 升级带来的意外变更。
 
 ---
 
