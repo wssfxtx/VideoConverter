@@ -417,6 +417,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
         bool probeCacheUpdated = false;
         int skippedBySuffix = 0;
         int skippedByBitrate = 0;
+        var mergeInfos = new List<VideoFileInfo>();
         using var linkedCts = CreateImportCts(ct);
         var importCt = linkedCts.Token;
 
@@ -432,7 +433,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     foreach (var f in found)
                     {
                         importCt.ThrowIfCancellationRequested();
-                        if (FileDiscoveryService.HasOutputSuffix(f, profile.OutputSuffix))
+                        if (!profile.MergeVideos && FileDiscoveryService.HasOutputSuffix(f, profile.OutputSuffix))
                         {
                             skippedBySuffix++;
                             continue;
@@ -474,6 +475,13 @@ public class LocalTranscodeBackend : ITranscodeBackend
                     }
 
                     importCt.ThrowIfCancellationRequested();
+                    if (profile.MergeVideos)
+                    {
+                        mergeInfos.Add(probeInfo);
+                        _importProgress = ((i + 1) * 100.0) / total;
+                        continue;
+                    }
+
                     if (ShouldSkipByBitrate(profile, probeInfo, out int srcKbps, out int tgtKbps))
                     {
                         skippedByBitrate++;
@@ -512,6 +520,35 @@ public class LocalTranscodeBackend : ITranscodeBackend
                         QueueSnapshotReceived?.Invoke(BuildSnapshot());
                         sw.Restart();
                     }
+                }
+
+                if (profile.MergeVideos && mergeInfos.Count > 0)
+                {
+                    string mergedOutput = _fileDiscoveryService.GenerateOutputPath(filesToAdd[0], ext, targetDir, profile.OutputSuffix + "_merged");
+                    var mergeTask = new TranscodeTaskDto
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Kind = TaskKind.Merge,
+                        MergeSourcePaths = filesToAdd.ToList(),
+                        SourcePath = filesToAdd[0],
+                        OutputPath = mergedOutput,
+                        FileName = Path.GetFileName(mergedOutput),
+                        FileInfo = BuildMergeFileInfo(mergeInfos),
+                        Status = ConversionTaskStatus.Ready,
+                        TargetResolution = "合并最低分辨率",
+                        CodecSummary = $"{profile.Codec} / {profile.Container} / 合并",
+                        EngineBadge = profile.Acceleration == HardwareVendor.CPU ? "CPU软编" : "硬件加速",
+                        EngineColorHex = profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981",
+                        IsUploadedSource = isUploaded
+                    };
+
+                    lock (_tasksLock)
+                    {
+                        _tasks.Add(mergeTask);
+                    }
+                    addedAny = true;
+                    SignalWorkerDispatcher();
+                    WriteLog("INFO", "Import", $"已创建合并任务 | {mergeInfos.Count} 个视频 -> {Path.GetFileName(mergedOutput)}");
                 }
             }
         }
@@ -745,7 +782,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
             var entriesToAdd = new List<SambaDirectoryEntry>();
             foreach (var entry in discovered)
             {
-                if (FileDiscoveryService.HasOutputSuffix(entry.Name, request.Profile.OutputSuffix))
+                if (!request.Profile.MergeVideos && FileDiscoveryService.HasOutputSuffix(entry.Name, request.Profile.OutputSuffix))
                 {
                     skippedBySuffix++;
                     continue;
@@ -763,44 +800,81 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
             int total = entriesToAdd.Count;
             var sw = Stopwatch.StartNew();
-            for (int i = 0; i < total; i++)
-            {
-                importCt.ThrowIfCancellationRequested();
-                var entry = entriesToAdd[i];
 
-                string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir, request.Profile.OutputSuffix);
-                var dto = new TranscodeTaskDto
+            if (request.Profile.MergeVideos && total > 0)
+            {
+                string mergedOutput = GenerateTaskOutputPath(entriesToAdd[0].FullSambaUri, ext, targetDir, request.Profile.OutputSuffix + "_merged");
+                var mergeInfos = entriesToAdd.Select(e => new VideoFileInfo
+                {
+                    FilePath = e.FullSambaUri,
+                    FileName = e.Name,
+                    FileSizeBytes = e.SizeBytes
+                }).ToList();
+
+                var mergeTask = new TranscodeTaskDto
                 {
                     Id = Guid.NewGuid().ToString("N"),
-                    SourcePath = entry.FullSambaUri,
-                    OutputPath = outputPath,
-                    FileName = entry.Name,
-                    FileInfo = new VideoFileInfo
-                    {
-                        FilePath = entry.FullSambaUri,
-                        FileName = entry.Name,
-                        FileSizeBytes = entry.SizeBytes
-                    },
+                    Kind = TaskKind.Merge,
+                    MergeSourcePaths = entriesToAdd.Select(e => e.FullSambaUri).ToList(),
+                    SourcePath = entriesToAdd[0].FullSambaUri,
+                    OutputPath = mergedOutput,
+                    FileName = Path.GetFileName(mergedOutput),
+                    FileInfo = BuildMergeFileInfo(mergeInfos),
                     Status = ConversionTaskStatus.Ready,
-                    TargetResolution = FormatResolutionDescription(request.Profile.Resolution, request.Profile.CustomLongEdge),
-                    CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container}",
+                    TargetResolution = "合并最低分辨率",
+                    CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container} / 合并",
                     EngineBadge = request.Profile.Acceleration == HardwareVendor.CPU ? "SMB · CPU软编" : "SMB · 硬件加速",
                     EngineColorHex = request.Profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981"
                 };
 
                 lock (_tasksLock)
                 {
-                    _tasks.Add(dto);
+                    _tasks.Add(mergeTask);
                 }
                 addedAny = true;
-
-                _importProgress = ((i + 1) * 100.0) / total;
-                _importStatusText = $"正在添加 Samba 视频 ({i + 1}/{total}): {entry.Name}";
-                if (sw.ElapsedMilliseconds >= 120 || i == total - 1)
+                WriteLog("INFO", "Import", $"已创建 Samba 合并任务 | {total} 个视频 -> {Path.GetFileName(mergedOutput)}");
+            }
+            else
+            {
+                for (int i = 0; i < total; i++)
                 {
-                    UpdateSummaryText();
-                    QueueSnapshotReceived?.Invoke(BuildSnapshot());
-                    sw.Restart();
+                    importCt.ThrowIfCancellationRequested();
+                    var entry = entriesToAdd[i];
+
+                    string outputPath = GenerateTaskOutputPath(entry.FullSambaUri, ext, targetDir, request.Profile.OutputSuffix);
+                    var dto = new TranscodeTaskDto
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        SourcePath = entry.FullSambaUri,
+                        OutputPath = outputPath,
+                        FileName = entry.Name,
+                        FileInfo = new VideoFileInfo
+                        {
+                            FilePath = entry.FullSambaUri,
+                            FileName = entry.Name,
+                            FileSizeBytes = entry.SizeBytes
+                        },
+                        Status = ConversionTaskStatus.Ready,
+                        TargetResolution = FormatResolutionDescription(request.Profile.Resolution, request.Profile.CustomLongEdge),
+                        CodecSummary = $"{request.Profile.Codec} / {request.Profile.Container}",
+                        EngineBadge = request.Profile.Acceleration == HardwareVendor.CPU ? "SMB · CPU软编" : "SMB · 硬件加速",
+                        EngineColorHex = request.Profile.Acceleration == HardwareVendor.CPU ? "#64748B" : "#10B981"
+                    };
+
+                    lock (_tasksLock)
+                    {
+                        _tasks.Add(dto);
+                    }
+                    addedAny = true;
+
+                    _importProgress = ((i + 1) * 100.0) / total;
+                    _importStatusText = $"正在添加 Samba 视频 ({i + 1}/{total}): {entry.Name}";
+                    if (sw.ElapsedMilliseconds >= 120 || i == total - 1)
+                    {
+                        UpdateSummaryText();
+                        QueueSnapshotReceived?.Invoke(BuildSnapshot());
+                        sw.Restart();
+                    }
                 }
             }
         }
@@ -870,6 +944,41 @@ public class LocalTranscodeBackend : ITranscodeBackend
                sourceBitrateKbps > 0 &&
                targetBitrateKbps > 0 &&
                sourceBitrateKbps < targetBitrateKbps;
+    }
+
+    private static VideoFileInfo BuildMergeFileInfo(IReadOnlyList<VideoFileInfo> sources)
+    {
+        long totalBytes = 0;
+        double totalSeconds = 0;
+        int minWidth = 0;
+        int minHeight = 0;
+
+        foreach (var source in sources)
+        {
+            totalBytes += source.FileSizeBytes;
+            totalSeconds += source.Duration.TotalSeconds;
+            if (source.Width > 0 && source.Height > 0)
+            {
+                if (minWidth == 0 || (long)source.Width * source.Height < (long)minWidth * minHeight)
+                {
+                    minWidth = source.Width;
+                    minHeight = source.Height;
+                }
+            }
+        }
+
+        return new VideoFileInfo
+        {
+            FilePath = sources[0].FilePath,
+            FileName = $"{sources.Count} 个视频合并",
+            FileSizeBytes = totalBytes,
+            Duration = TimeSpan.FromSeconds(totalSeconds),
+            Width = minWidth,
+            Height = minHeight,
+            BitrateKbps = totalSeconds > 0 ? (int)(totalBytes * 8.0 / totalSeconds / 1000.0) : 0,
+            VideoCodec = sources[0].VideoCodec,
+            AudioCodec = sources[0].AudioCodec
+        };
     }
 
     private static string FormatImportSkipSummary(int skippedBySuffix, int skippedByBitrate)
@@ -1035,6 +1144,12 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
     private async Task ProcessSingleTaskAsync(TranscodeTaskDto task, StartQueueRequest request, CancellationToken batchToken)
     {
+        if (task.Kind == TaskKind.Merge)
+        {
+            await ProcessMergeTaskAsync(task, request, batchToken);
+            return;
+        }
+
         var profile = request.Profile;
         string ext = profile.Container == ContainerFormat.MP4 ? "mp4" : "mkv";
         string? targetDir = request.SaveToSourceDirectory || string.IsNullOrWhiteSpace(request.OutputDirectory)
@@ -1068,7 +1183,10 @@ public class LocalTranscodeBackend : ITranscodeBackend
             OutputDirectory = profile.OutputDirectory,
             OutputSuffix = profile.OutputSuffix,
             OverwriteExisting = profile.OverwriteExisting,
-            SkipIfSourceBitrateLower = profile.SkipIfSourceBitrateLower
+            SkipIfSourceBitrateLower = profile.SkipIfSourceBitrateLower,
+            MergeVideos = profile.MergeVideos,
+            ForcedWidth = profile.ForcedWidth,
+            ForcedHeight = profile.ForcedHeight
         };
 
         if (activeVendor != HardwareVendor.CPU)
@@ -1295,6 +1413,178 @@ public class LocalTranscodeBackend : ITranscodeBackend
             task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
             task.ErrorMessage = ex.Message;
             WriteLog("ERROR", "Transcode", $"转码失败 [{task.FileName}]: {ex.Message}");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(stagingDir) && Directory.Exists(stagingDir))
+            {
+                try { Directory.Delete(stagingDir, recursive: true); } catch { }
+            }
+
+            _activeProcesses.TryRemove(task.Id, out _);
+            _taskCtsMap.TryRemove(task.Id, out _);
+            UpdateSummaryText();
+            NotifyTaskUpdated(task);
+            QueueSnapshotReceived?.Invoke(BuildSnapshot());
+        }
+    }
+
+    private async Task ProcessMergeTaskAsync(TranscodeTaskDto task, StartQueueRequest request, CancellationToken batchToken)
+    {
+        var profile = request.Profile;
+        var taskSw = Stopwatch.StartNew();
+        string? stagingDir = null;
+        using var taskCts = CancellationTokenSource.CreateLinkedTokenSource(batchToken);
+        _taskCtsMap[task.Id] = taskCts;
+
+        try
+        {
+            var hwSnapshot = DetectHardwareWithCurrentFFmpeg();
+            HardwareVendor activeVendor = profile.Acceleration;
+            string? activeDeviceId = profile.HardwareDeviceId;
+            if (activeVendor == HardwareVendor.Auto)
+            {
+                activeVendor = hwSnapshot.RecommendedVendor;
+                activeDeviceId = hwSnapshot.RecommendedDeviceId;
+            }
+
+            var effectiveProfile = new ConversionProfile
+            {
+                Codec = profile.Codec,
+                Container = profile.Container,
+                Resolution = profile.Resolution,
+                CustomLongEdge = profile.CustomLongEdge,
+                Acceleration = activeVendor,
+                HardwareDeviceId = activeDeviceId,
+                Quality = profile.Quality,
+                Preset = profile.Preset,
+                CopyAudio = false,
+                MergeVideos = true,
+                OutputDirectory = profile.OutputDirectory,
+                OutputSuffix = profile.OutputSuffix,
+                OverwriteExisting = profile.OverwriteExisting,
+                SkipIfSourceBitrateLower = false
+            };
+
+            string engineLabel = activeVendor == HardwareVendor.CPU ? "合并 · CPU软编" : $"合并 · {activeVendor}";
+            task.EngineBadge = engineLabel;
+            task.EngineColorHex = activeVendor == HardwareVendor.CPU ? "#64748B" : "#10B981";
+            task.CodecSummary = $"{profile.Codec} / {profile.Container} / 合并";
+            task.TargetResolution = "合并最低分辨率";
+            NotifyTaskUpdated(task);
+
+            var sources = task.MergeSourcePaths.Count > 0
+                ? task.MergeSourcePaths.ToList()
+                : new List<string> { task.SourcePath };
+            var localSources = new List<string>();
+
+            for (int i = 0; i < sources.Count; i++)
+            {
+                taskCts.Token.ThrowIfCancellationRequested();
+                string source = sources[i];
+                if (SambaService.TryParseSambaUri(source, out string srcServerId, out string srcShare, out string srcRel))
+                {
+                    var server = FindSambaServer(srcServerId)
+                        ?? throw new InvalidOperationException($"找不到源 Samba 服务器配置 ({srcServerId})");
+
+                    stagingDir ??= Path.Combine(Path.GetTempPath(), "VideoConverterMergeSmb", task.Id);
+                    Directory.CreateDirectory(stagingDir);
+                    string localSource = Path.Combine(stagingDir, $"source_{i:D4}_{Path.GetFileName(srcRel)}");
+                    task.EngineBadge = "SMB 拉取源视频...";
+                    NotifyTaskUpdated(task);
+
+                    await _sambaService.DownloadFileAsync(server, srcShare, srcRel, localSource, null, taskCts.Token);
+                    localSources.Add(localSource);
+                }
+                else
+                {
+                    localSources.Add(source);
+                }
+            }
+
+            string ext = profile.Container == ContainerFormat.MP4 ? ".mp4" : ".mkv";
+            string effectiveOutput = task.OutputPath;
+            bool isSambaOutput = SambaService.TryParseSambaUri(task.OutputPath, out string outServerId, out string outShare, out string outRel);
+            if (isSambaOutput)
+            {
+                stagingDir ??= Path.Combine(Path.GetTempPath(), "VideoConverterMergeSmb", task.Id);
+                Directory.CreateDirectory(stagingDir);
+                effectiveOutput = Path.Combine(stagingDir, $"merged_{task.Id}{ext}");
+            }
+
+            var progressNotifySw = Stopwatch.StartNew();
+            var progress = new Progress<TranscodeProgress>(p =>
+            {
+                ApplyProgressToDto(task, p);
+                RecalculateGlobalProgress(p.Speed);
+                if (progressNotifySw.ElapsedMilliseconds >= 500 || p.Percentage >= 100.0)
+                {
+                    progressNotifySw.Restart();
+                    NotifyTaskUpdated(task);
+                }
+            });
+
+            WriteLog("INFO", "Transcode", $"开始合并 [{task.FileName}] | {localSources.Count} 个视频");
+            await _ffmpegService.MergeVideosAsync(localSources, effectiveOutput, effectiveProfile, activeVendor, progress, proc => _activeProcesses[task.Id] = proc, taskCts.Token);
+
+            long outputBytes = File.Exists(effectiveOutput) ? new FileInfo(effectiveOutput).Length : 0;
+            task.OutputSizeBytes = outputBytes;
+
+            if (isSambaOutput)
+            {
+                var outServer = FindSambaServer(outServerId)
+                    ?? throw new InvalidOperationException($"找不到目标 Samba 服务器配置 ({outServerId})");
+
+                task.EngineBadge = "SMB 回传合并结果...";
+                NotifyTaskUpdated(task);
+
+                string finalRemoteRel = await ResolveUniqueRemoteSambaOutputAsync(outServer, outShare, outRel, taskCts.Token);
+                task.OutputPath = SambaService.BuildSambaUri(outServerId, outShare, finalRemoteRel);
+                await _sambaService.UploadFileAsync(outServer, outShare, finalRemoteRel, effectiveOutput, null, taskCts.Token);
+            }
+
+            task.Status = ConversionTaskStatus.Completed;
+            task.Progress = 100.0;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            task.CanDownload = isSambaOutput || File.Exists(task.OutputPath);
+            task.ErrorMessage = string.Empty;
+            WriteLog("INFO", "Transcode", $"完成合并 [{task.FileName}] | 输出: {VideoFileInfo.FormatByteSize(outputBytes)} | 耗时: {TimeSpan.FromSeconds(task.ElapsedSeconds):hh\\:mm\\:ss}");
+
+            if (request.DeleteSourceAfterConversion && !task.IsUploadedSource)
+            {
+                foreach (string source in sources)
+                {
+                    if (SambaService.TryParseSambaUri(source, out _, out _, out _))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (File.Exists(source)) File.Delete(source);
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteLog("WARN", "Transcode", $"删除合并源文件失败 [{Path.GetFileName(source)}]: {ex.Message}");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            task.Status = ConversionTaskStatus.Cancelled;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            WriteLog("WARN", "Transcode", $"已取消合并 [{task.FileName}] | 耗时: {TimeSpan.FromSeconds(task.ElapsedSeconds):hh\\:mm\\:ss}");
+        }
+        catch (Exception ex)
+        {
+            task.Status = ConversionTaskStatus.Failed;
+            task.CompletedAt = DateTimeOffset.Now;
+            task.ElapsedSeconds = taskSw.Elapsed.TotalSeconds;
+            task.ErrorMessage = ex.Message;
+            WriteLog("ERROR", "Transcode", $"合并失败 [{task.FileName}]: {ex.Message}");
         }
         finally
         {
@@ -1595,7 +1885,7 @@ public class LocalTranscodeBackend : ITranscodeBackend
 
         lock (_tasksLock)
         {
-            foreach (var task in _tasks.Where(t => t.Status == ConversionTaskStatus.Ready))
+            foreach (var task in _tasks.Where(t => t.Status == ConversionTaskStatus.Ready && t.Kind != TaskKind.Merge))
             {
                 task.OutputPath = GenerateTaskOutputPath(task.SourcePath, ext, targetDir, profile.OutputSuffix);
                 task.CodecSummary = $"{profile.Codec} / {profile.Container}";

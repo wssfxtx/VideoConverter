@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,4 +33,14 @@ public interface IFFmpegService
         Action<Process>? onProcessStarted,
         CancellationToken ct = default
     );
+
+    Task MergeVideosAsync(
+        IReadOnlyList<string> inputPaths,
+        string outputPath,
+        ConversionProfile profile,
+        HardwareVendor activeVendor,
+        IProgress<TranscodeProgress>? progress,
+        Action<Process>? onProcessStarted,
+        CancellationToken ct = default
+    ) => throw new NotSupportedException("当前 FFmpeg 服务不支持视频合并。");
 }

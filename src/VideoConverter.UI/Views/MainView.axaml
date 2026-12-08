@@ -10,12 +10,11 @@
              Background="{DynamicResource WindowBgBrush}">
 
     <Grid>
-        <!-- Outer Frame with Dynamic Theme Depth (Vertical Page Scroll + Touch Inertia for short & mobile viewports) -->
+        <!-- Outer Frame with Dynamic Theme Depth (Fixed title bar / status dock, scrollable center) -->
         <Border Background="{DynamicResource FrameBgBrush}" BorderBrush="{DynamicResource FrameBorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-            <ScrollViewer x:Name="RootPageScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" IsScrollInertiaEnabled="True">
-                <Grid x:Name="MainRootGrid" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+            <Grid x:Name="OuterRootGrid" RowDefinitions="Auto,*,Auto">
 
-                <!-- ================= 1. CUSTOM CYBER TITLE BAR ================= -->
+                <!-- ================= 1. CUSTOM CYBER TITLE BAR (FIXED) ================= -->
                 <Grid x:Name="TitleBarGrid" Grid.Row="0" Height="42" Background="{DynamicResource TitleBarBgBrush}" ColumnDefinitions="Auto,*,Auto"
                       PointerPressed="TitleBar_PointerPressed"
                       DoubleTapped="TitleBar_DoubleTapped">
@@ -100,8 +99,11 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- ================= 2. FFMPEG UPDATE NOTIFICATION BANNER ================= -->
-                <Border x:Name="UpdateBannerBorder" Grid.Row="1" IsVisible="{Binding ShowUpdateBanner}"
+                <ScrollViewer x:Name="RootPageScrollViewer" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" IsScrollInertiaEnabled="True">
+                    <Grid x:Name="MainRootGrid" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+
+                        <!-- ================= 2. FFMPEG UPDATE NOTIFICATION BANNER ================= -->
+                        <Border x:Name="UpdateBannerBorder" Grid.Row="0" IsVisible="{Binding ShowUpdateBanner}"
                         Background="{DynamicResource BannerUpdateBgBrush}" BorderBrush="{DynamicResource BannerUpdateBorderBrush}" BorderThickness="0,0,0,1"
                         Padding="14,6">
                     <Grid ColumnDefinitions="Auto,*,Auto">
@@ -124,7 +126,7 @@
                 </Border>
 
                 <!-- ================= 3. FFMPEG DOWNLOAD / UPLOAD PROGRESS ================= -->
-                <StackPanel x:Name="ProgressBannerStack" Grid.Row="2">
+                <StackPanel x:Name="ProgressBannerStack" Grid.Row="1">
                     <Border IsVisible="{Binding IsDownloadingFFmpeg}"
                             Background="{DynamicResource BannerDownloadBgBrush}" BorderBrush="{DynamicResource BannerDownloadBorderBrush}" BorderThickness="0,0,0,1"
                             Padding="14,8">
@@ -182,7 +184,7 @@
                 </StackPanel>
 
                 <!-- ================= 4. CONFIGURATION DECK (4 RESPONSIVE CYBER CARDS) ================= -->
-                <Border x:Name="ConfigDeckBorder" Grid.Row="3" Background="{DynamicResource ConfigDeckBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="0,1,0,1" Padding="14,12">
+                <Border x:Name="ConfigDeckBorder" Grid.Row="2" Background="{DynamicResource ConfigDeckBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="0,1,0,1" Padding="14,12">
                     <Grid x:Name="ConfigDeckGrid" ColumnDefinitions="*,*,*,*">
 
                         <!-- Card 1: 硬件加速引擎 -->
@@ -254,6 +256,8 @@
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
                                 </ComboBox>
+                                <CheckBox Content="合并视频" IsChecked="{Binding MergeVideos}"
+                                          ToolTip.Tip="勾选后，选择的所有视频会按当前参数合并为一个文件，分辨率取最低" />
                                 <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsCustomResolutionSelected}">
                                     <NumericUpDown Value="{Binding CustomLongEdge}" Minimum="128" Maximum="7680" Increment="120" Height="28" />
                                     <TextBlock Grid.Column="1" Text="px (最长边)" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="6,0,0,0" />
@@ -323,7 +327,7 @@
                 </Border>
 
                 <!-- ================= 5. ACTION & IMPORT TOOLBAR ================= -->
-                <Border x:Name="ToolbarBorder" Grid.Row="4" Background="{DynamicResource ToolbarBgBrush}" Padding="14,10" BorderBrush="{DynamicResource ToolbarBorderBrush}" BorderThickness="0,0,0,1">
+                <Border x:Name="ToolbarBorder" Grid.Row="3" Background="{DynamicResource ToolbarBgBrush}" Padding="14,10" BorderBrush="{DynamicResource ToolbarBorderBrush}" BorderThickness="0,0,0,1">
                     <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
 
                         <!-- Toolbar Row 1: Import Buttons (Left) & Queue Action Buttons (Right) -->
@@ -455,7 +459,7 @@
                 </Border>
 
                 <!-- ================= 6. MAIN TASK QUEUE & DROP ZONE ================= -->
-                <Grid x:Name="QueueHostGrid" Grid.Row="5" MinHeight="380">
+                <Grid x:Name="QueueHostGrid" Grid.Row="4" MinHeight="380">
                     <Border IsVisible="{Binding !HasTasks}" Background="{DynamicResource EmptyRadarBgBrush}" Margin="14"
                             BorderBrush="{DynamicResource EmptyRadarBorderBrush}" BorderThickness="1" CornerRadius="12"
                             Padding="16" BoxShadow="0 2 8 0 #0A000000">
@@ -778,9 +782,11 @@
                         </Border>
                     </Grid>
                 </Grid>
+                    </Grid>
+                </ScrollViewer>
 
-                <!-- ================= 7. BOTTOM STATUS & FFmpeg DOCK ================= -->
-                <Border x:Name="BottomDockBorder" Grid.Row="6" Background="{DynamicResource DockBgBrush}" BorderBrush="{DynamicResource DockBorderBrush}" BorderThickness="0,1,0,0" Padding="14,8">
+                <!-- ================= 7. BOTTOM STATUS & FFmpeg DOCK (FIXED) ================= -->
+                <Border x:Name="BottomDockBorder" Grid.Row="2" Background="{DynamicResource DockBgBrush}" BorderBrush="{DynamicResource DockBorderBrush}" BorderThickness="0,1,0,0" Padding="14,8">
                     <Grid x:Name="BottomDockGrid" ColumnDefinitions="Auto,*,Auto">
                         <WrapPanel x:Name="BottomFfmpegPanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="8" Height="8" Fill="{Binding FfmpegStatusColor}" Margin="0,2,8,2" VerticalAlignment="Center" />
@@ -811,8 +817,7 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-                </Grid>
-            </ScrollViewer>
+            </Grid>
         </Border>
 
         <!-- ================= MODE C: SERVER DIRECTORY BROWSER MODAL OVERLAY ================= -->

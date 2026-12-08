@@ -12,6 +12,7 @@ namespace VideoConverter.Models;
 [JsonSerializable(typeof(VideoFileInfo))]
 [JsonSerializable(typeof(HardwareOption))]
 [JsonSerializable(typeof(EngineStatusDto))]
+[JsonSerializable(typeof(TaskKind))]
 [JsonSerializable(typeof(TranscodeTaskDto))]
 [JsonSerializable(typeof(QueueSnapshotDto))]
 [JsonSerializable(typeof(PersistedQueueState))]

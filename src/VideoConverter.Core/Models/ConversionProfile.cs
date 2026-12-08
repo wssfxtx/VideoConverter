@@ -34,6 +34,9 @@ public class ConversionProfile
     public int Quality { get; set; } = 27; // CRF/CQ value (~2 Mbps default for HEVC 1080p)
     public string Preset { get; set; } = "medium";
     public bool CopyAudio { get; set; } = true;
+    public bool MergeVideos { get; set; }
+    public int? ForcedWidth { get; set; }
+    public int? ForcedHeight { get; set; }
     public string? OutputDirectory { get; set; }
     public string OutputSuffix { get; set; } = "_converted";
     public bool OverwriteExisting { get; set; } = false;

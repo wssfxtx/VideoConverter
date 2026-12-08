@@ -66,6 +66,41 @@ public class ServiceTests
     }
 
     [Fact]
+    public void ConversionProfile_MergeVideos_DefaultsFalse()
+    {
+        Assert.False(new ConversionProfile().MergeVideos);
+    }
+
+    [Fact]
+    public void FFmpegService_GetLowestResolution_SelectsSmallestAreaAndEvenDimensions()
+    {
+        var infos = new List<VideoFileInfo>
+        {
+            new() { Width = 1920, Height = 1080 },
+            new() { Width = 854, Height = 481 },
+            new() { Width = 1280, Height = 720 }
+        };
+
+        var (width, height) = FFmpegService.GetLowestResolution(infos);
+
+        Assert.Equal(854, width);
+        Assert.Equal(480, height);
+    }
+
+    [Fact]
+    public void FFmpegService_BuildConcatListContent_EscapesPaths()
+    {
+        string content = FFmpegService.BuildConcatListContent(new[]
+        {
+            @"D:\vids\a'b.mp4",
+            "/tmp/b.mp4"
+        });
+
+        Assert.Contains("file 'D:/vids/a'\\''b.mp4'", content);
+        Assert.Contains("file '/tmp/b.mp4'", content);
+    }
+
+    [Fact]
     public void ResolutionService_BuildScaleFilter_ReturnsExpectedFilter()
     {
         var service = new ResolutionService();

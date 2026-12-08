@@ -140,6 +140,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _skipIfSourceBitrateLower = true;
 
     [ObservableProperty]
+    private bool _mergeVideos;
+
+    [ObservableProperty]
     private string _outputDirectory = string.Empty;
 
     [ObservableProperty]
@@ -960,6 +963,7 @@ public partial class MainViewModel : ViewModelBase
         DeleteSourceAfterConversion = settings.DeleteSourceAfterConversion;
         OutputDirectory = settings.OutputDirectory ?? string.Empty;
         OutputSuffix = ConversionProfile.NormalizeOutputSuffix(settings.OutputSuffix);
+        MergeVideos = settings.MergeVideos;
         _suppressConcurrencySync = true;
         try
         {
@@ -1023,6 +1027,7 @@ public partial class MainViewModel : ViewModelBase
             DeleteSourceAfterConversion = DeleteSourceAfterConversion,
             OutputDirectory = OutputDirectory,
             OutputSuffix = ConversionProfile.NormalizeOutputSuffix(OutputSuffix),
+            MergeVideos = MergeVideos,
             MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 8),
             SambaServers = existing.SambaServers ?? new List<SambaServerConfig>()
         });
@@ -1040,7 +1045,8 @@ public partial class MainViewModel : ViewModelBase
         CopyAudio = CopyAudio,
         OutputDirectory = SaveToSourceDirectory || string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory,
         OutputSuffix = ConversionProfile.NormalizeOutputSuffix(OutputSuffix),
-        SkipIfSourceBitrateLower = SkipIfSourceBitrateLower
+        SkipIfSourceBitrateLower = SkipIfSourceBitrateLower,
+        MergeVideos = MergeVideos
     };
 
     partial void OnSaveToSourceDirectoryChanged(bool value)
@@ -1072,6 +1078,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     partial void OnDeleteSourceAfterConversionChanged(bool value) => SaveCurrentSettings();
+    partial void OnMergeVideosChanged(bool value) => SaveCurrentSettings();
 
     partial void OnOutputSuffixChanged(string value)
     {

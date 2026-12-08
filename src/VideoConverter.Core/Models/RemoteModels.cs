@@ -64,9 +64,17 @@ public class EngineStatusDto
     public List<HardwareOption> HardwareOptions { get; set; } = new();
 }
 
+public enum TaskKind
+{
+    Normal = 0,
+    Merge = 1
+}
+
 public class TranscodeTaskDto
 {
     public string Id { get; set; } = string.Empty;
+    public TaskKind Kind { get; set; } = TaskKind.Normal;
+    public List<string> MergeSourcePaths { get; set; } = new();
     public string SourcePath { get; set; } = string.Empty;
     public string OutputPath { get; set; } = string.Empty;
     public string FileName { get; set; } = string.Empty;

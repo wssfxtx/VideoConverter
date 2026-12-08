@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -356,7 +357,12 @@ public class FFmpegService : IFFmpegService
         string videoCodecArgs = BuildVideoCodecArguments(profile.Codec, activeVendor, profile.Quality, profile.HardwareDeviceId);
 
         string scaleFilter = string.Empty;
-        if (profile.Resolution != ResolutionPreset.Original)
+        bool normalizeForMerge = profile.ForcedWidth > 0 && profile.ForcedHeight > 0;
+        if (normalizeForMerge)
+        {
+            scaleFilter = $"scale={profile.ForcedWidth}:{profile.ForcedHeight}:force_original_aspect_ratio=decrease,pad={profile.ForcedWidth}:{profile.ForcedHeight}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30";
+        }
+        else if (profile.Resolution != ResolutionPreset.Original)
         {
             int maxLongEdge = profile.Resolution == ResolutionPreset.Custom
                 ? profile.CustomLongEdge
@@ -390,9 +396,12 @@ public class FFmpegService : IFFmpegService
             filterArgs = string.IsNullOrWhiteSpace(scaleFilter) ? "" : $"-vf \"{scaleFilter}\"";
         }
 
-        string audioArgs = CanDirectCopyAudio(profile, sourceInfo.AudioCodec)
-            ? "-c:a copy"
-            : "-c:a aac -b:a 192k";
+        string audioArgs = normalizeForMerge
+            ? "-c:a aac -b:a 192k -ar 48000 -ac 2"
+            : CanDirectCopyAudio(profile, sourceInfo.AudioCodec)
+                ? "-c:a copy"
+                : "-c:a aac -b:a 192k";
+        string pixelArgs = normalizeForMerge ? "-pix_fmt yuv420p" : "";
 
         string containerArgs = profile.Container == ContainerFormat.MP4 ? "-movflags +faststart" : "";
         string tagArgs = (profile.Codec == VideoCodecType.HEVC && profile.Container == ContainerFormat.MP4) ? "-tag:v hvc1" : "";
@@ -410,7 +419,7 @@ public class FFmpegService : IFFmpegService
             _ => ""
         };
 
-        string arguments = $"-hide_banner -y -nostdin {hwaccelArgs} -i \"{inputPath}\" -map 0:v:0 -map 0:a? {videoCodecArgs} {tagArgs} {filterArgs} {audioArgs} -max_muxing_queue_size 2048 {containerArgs} -progress pipe:1 \"{outputPath}\"";
+        string arguments = $"-hide_banner -y -nostdin {hwaccelArgs} -i \"{inputPath}\" -map 0:v:0 -map 0:a? {videoCodecArgs} {tagArgs} {filterArgs} {pixelArgs} {audioArgs} -max_muxing_queue_size 2048 {containerArgs} -progress pipe:1 \"{outputPath}\"";
 
         var psi = CreateFFmpegStartInfo(ffmpeg, arguments);
 
@@ -537,6 +546,181 @@ public class FFmpegService : IFFmpegService
                 try { File.Delete(outputPath); } catch { }
             }
             throw;
+        }
+    }
+
+    public static (int Width, int Height) GetLowestResolution(IReadOnlyList<VideoFileInfo> sources)
+    {
+        var valid = sources.Where(s => s.Width > 0 && s.Height > 0).ToList();
+        if (valid.Count == 0) return (1920, 1080);
+
+        var lowest = valid[0];
+        foreach (var source in valid.Skip(1))
+        {
+            if ((long)source.Width * source.Height < (long)lowest.Width * lowest.Height)
+            {
+                lowest = source;
+            }
+        }
+
+        int width = Math.Max(2, lowest.Width - lowest.Width % 2);
+        int height = Math.Max(2, lowest.Height - lowest.Height % 2);
+        return (width, height);
+    }
+
+    public static string BuildConcatListContent(IEnumerable<string> paths)
+    {
+        return string.Join(Environment.NewLine, paths.Select(path =>
+        {
+            string normalized = path.Replace('\\', '/').Replace("'", "'\\''");
+            return $"file '{normalized}'";
+        })) + Environment.NewLine;
+    }
+
+    public async Task MergeVideosAsync(
+        IReadOnlyList<string> inputPaths,
+        string outputPath,
+        ConversionProfile profile,
+        HardwareVendor activeVendor,
+        IProgress<TranscodeProgress>? progress,
+        Action<Process>? onProcessStarted,
+        CancellationToken ct = default)
+    {
+        if (inputPaths == null || inputPaths.Count == 0)
+        {
+            throw new ArgumentException("没有可合并的视频。", nameof(inputPaths));
+        }
+
+        string? ffmpeg = FindFFmpeg();
+        if (string.IsNullOrWhiteSpace(ffmpeg))
+        {
+            throw new InvalidOperationException("未找到 FFmpeg，无法执行视频合并。");
+        }
+
+        string? outputDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrWhiteSpace(outputDir))
+        {
+            Directory.CreateDirectory(outputDir);
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "VideoConverterMerge", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var sourceInfos = new List<VideoFileInfo>();
+            foreach (string inputPath in inputPaths)
+            {
+                ct.ThrowIfCancellationRequested();
+                sourceInfos.Add(await ProbeVideoAsync(inputPath, ct));
+            }
+
+            var (width, height) = GetLowestResolution(sourceInfos);
+            string ext = profile.Container == ContainerFormat.MP4 ? ".mp4" : ".mkv";
+            var normalizedProfile = new ConversionProfile
+            {
+                Codec = profile.Codec,
+                Container = profile.Container,
+                Resolution = ResolutionPreset.Original,
+                CustomLongEdge = profile.CustomLongEdge,
+                Acceleration = activeVendor,
+                HardwareDeviceId = profile.HardwareDeviceId,
+                Quality = profile.Quality,
+                Preset = profile.Preset,
+                CopyAudio = false,
+                MergeVideos = true,
+                ForcedWidth = width,
+                ForcedHeight = height,
+                OutputDirectory = null,
+                OutputSuffix = profile.OutputSuffix,
+                OverwriteExisting = true,
+                SkipIfSourceBitrateLower = false
+            };
+
+            var segmentPaths = new List<string>();
+            for (int i = 0; i < inputPaths.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                string segmentPath = Path.Combine(tempDir, $"segment_{i:D4}{ext}");
+                segmentPaths.Add(segmentPath);
+
+                int segmentIndex = i;
+                var segmentProgress = new Progress<TranscodeProgress>(p =>
+                {
+                    double overall = (segmentIndex + p.Percentage / 100.0) / inputPaths.Count * 90.0;
+                    progress?.Report(new TranscodeProgress(overall, p.Fps, p.Speed, p.CurrentTime, p.TotalDuration, 0));
+                });
+
+                await TranscodeAsync(inputPaths[i], segmentPath, normalizedProfile, sourceInfos[i], activeVendor, segmentProgress, onProcessStarted, ct);
+            }
+
+            string concatListPath = Path.Combine(tempDir, "concat.txt");
+            File.WriteAllText(concatListPath, BuildConcatListContent(segmentPaths));
+
+            progress?.Report(new TranscodeProgress(95, 0, "0.0x", TimeSpan.Zero, TimeSpan.Zero, 0));
+            await RunConcatAsync(ffmpeg, concatListPath, outputPath, profile.Container, onProcessStarted, ct);
+
+            long outputSize = File.Exists(outputPath) ? new FileInfo(outputPath).Length : 0;
+            progress?.Report(new TranscodeProgress(100, 0, "0.0x", TimeSpan.Zero, TimeSpan.Zero, outputSize));
+        }
+        catch (OperationCanceledException)
+        {
+            if (File.Exists(outputPath))
+            {
+                try { File.Delete(outputPath); } catch { }
+            }
+            throw;
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private async Task RunConcatAsync(
+        string ffmpeg,
+        string concatListPath,
+        string outputPath,
+        ContainerFormat container,
+        Action<Process>? onProcessStarted,
+        CancellationToken ct)
+    {
+        string containerArgs = container == ContainerFormat.MP4 ? "-movflags +faststart" : "";
+        string arguments = $"-hide_banner -y -nostdin -f concat -safe 0 -i \"{concatListPath}\" -c copy {containerArgs} \"{outputPath}\"";
+        var psi = CreateFFmpegStartInfo(ffmpeg, arguments);
+
+        using var process = new Process { StartInfo = psi };
+        var errorLines = new List<string>();
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+            {
+                lock (errorLines) errorLines.Add(e.Data);
+            }
+        };
+
+        process.Start();
+        onProcessStarted?.Invoke(process);
+        process.BeginErrorReadLine();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+
+        using var registration = ct.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(true); } catch { }
+        });
+
+        await stdoutTask;
+        await process.WaitForExitAsync(ct);
+
+        if (process.ExitCode != 0)
+        {
+            if (File.Exists(outputPath))
+            {
+                try { File.Delete(outputPath); } catch { }
+            }
+
+            string errorSummary = ExtractErrorSummary(errorLines, process.ExitCode, HardwareVendor.CPU);
+            throw new InvalidOperationException(errorSummary);
         }
     }
 
