@@ -16,16 +16,43 @@ using AndroidNet = Android.Net;
 
 namespace VideoConverter.AndroidApp.Services;
 
+internal static class AndroidStoragePaths
+{
+    public static string GetDataDirectory(Context? context, string subDirectory)
+    {
+        var candidates = new[]
+        {
+            context?.FilesDir?.AbsolutePath,
+            context?.CacheDir?.AbsolutePath,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        };
+
+        foreach (string? candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            try
+            {
+                string dir = Path.Combine(candidate, subDirectory);
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+            catch
+            {
+                // Try the next writable Android-private directory.
+            }
+        }
+
+        return Path.Combine(Path.GetTempPath(), subDirectory);
+    }
+}
+
 public sealed class AndroidAppSettingsService : IAppSettingsService
 {
     private readonly string _settingsPath;
 
-    public AndroidAppSettingsService()
+    public AndroidAppSettingsService(Context? context = null)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "VideoConverter");
-        Directory.CreateDirectory(dir);
+        string dir = AndroidStoragePaths.GetDataDirectory(context, "VideoConverter");
         _settingsPath = Path.Combine(dir, "settings.json");
     }
 
@@ -62,13 +89,20 @@ public sealed class AndroidServerEndpointStore : IServerEndpointStore
 {
     private readonly string _storePath;
 
-    public AndroidServerEndpointStore()
+    public AndroidServerEndpointStore(Context? context = null)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "VideoConverter");
-        Directory.CreateDirectory(dir);
+        string dir = AndroidStoragePaths.GetDataDirectory(context, "VideoConverter");
         _storePath = Path.Combine(dir, "servers.json");
+    }
+
+    private static bool IsUsableEndpoint(ServerEndpointConfig? endpoint)
+    {
+        if (endpoint == null) return false;
+
+        string url = ServerEndpointConfig.NormalizeUrl(endpoint.Url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)) return false;
+        return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+               && !string.IsNullOrWhiteSpace(uri.Host);
     }
 
     private ServerEndpointStoreData LoadStore()
@@ -101,12 +135,25 @@ public sealed class AndroidServerEndpointStore : IServerEndpointStore
     }
 
     public IReadOnlyList<ServerEndpointConfig> LoadEndpoints()
-        => LoadStore().Endpoints;
+    {
+        var endpoints = LoadStore().Endpoints;
+        if (endpoints == null) return Array.Empty<ServerEndpointConfig>();
+
+        return endpoints.Where(IsUsableEndpoint)
+            .Select(endpoint =>
+            {
+                if (string.IsNullOrWhiteSpace(endpoint.Id))
+                    endpoint.Id = Guid.NewGuid().ToString("N");
+                endpoint.Url = ServerEndpointConfig.NormalizeUrl(endpoint.Url);
+                return endpoint;
+            })
+            .ToList();
+    }
 
     public void SaveEndpoints(IReadOnlyList<ServerEndpointConfig> endpoints)
     {
         var data = LoadStore();
-        data.Endpoints = endpoints.ToList();
+        data.Endpoints = endpoints?.Where(IsUsableEndpoint).ToList() ?? new List<ServerEndpointConfig>();
         SaveStore(data);
     }
 

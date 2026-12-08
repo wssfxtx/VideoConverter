@@ -30,25 +30,51 @@ public class MainApplication : AvaloniaAndroidApplication<App>
 
         App.MainViewModelFactory = () =>
         {
-            var endpointStore = new AndroidServerEndpointStore();
-            var endpoints = endpointStore.LoadEndpoints();
-            string? activeId = endpointStore.GetActiveEndpointId();
-            var active = endpoints.FirstOrDefault(e => e.Id == activeId)
-                         ?? endpoints.FirstOrDefault(e => e.IsDefault)
-                         ?? endpoints.FirstOrDefault();
+            try
+            {
+                var endpointStore = new AndroidServerEndpointStore(this);
+                var endpoints = endpointStore.LoadEndpoints();
+                string? activeId = endpointStore.GetActiveEndpointId();
+                var active = endpoints.FirstOrDefault(e => e.Id == activeId)
+                             ?? endpoints.FirstOrDefault(e => e.IsDefault)
+                             ?? endpoints.FirstOrDefault();
 
-            var backend = new AndroidTranscodeBackend(active?.Url);
-            var fileActions = new AndroidPlatformFileActions(this, backend);
-            var settingsService = new AndroidAppSettingsService();
+                var backend = new AndroidTranscodeBackend(active?.Url);
+                var fileActions = new AndroidPlatformFileActions(this, backend);
+                var settingsService = new AndroidAppSettingsService(this);
 
-            return new MainViewModel(
-                backend,
-                fileActions,
-                settingsService,
-                themeService: null,
-                autoInitialize: true,
-                serverEndpointStore: endpointStore,
-                appUpdateService: new AppUpdateService());
+                return new MainViewModel(
+                    backend,
+                    fileActions,
+                    settingsService,
+                    themeService: null,
+                    autoInitialize: true,
+                    serverEndpointStore: endpointStore,
+                    appUpdateService: new AppUpdateService());
+            }
+            catch (Exception ex)
+            {
+                Log.Error("ApexVideoConverter", $"Startup initialization failed: {ex}");
+
+                var endpointStore = new AndroidServerEndpointStore(this);
+                var backend = new AndroidTranscodeBackend(null);
+                var fileActions = new AndroidPlatformFileActions(this, backend);
+                var settingsService = new AndroidAppSettingsService(this);
+
+                return new MainViewModel(
+                    backend,
+                    fileActions,
+                    settingsService,
+                    themeService: null,
+                    autoInitialize: false,
+                    serverEndpointStore: endpointStore,
+                    appUpdateService: new AppUpdateService())
+                {
+                    IsServerManagerOpen = true,
+                    ServerManagerStatus = "启动配置异常，请重新添加并保存服务器地址",
+                    StatusSummary = "启动配置异常，请检查服务器配置"
+                };
+            }
         };
 
         base.OnCreate();

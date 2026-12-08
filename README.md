@@ -124,7 +124,7 @@ flowchart LR
 ```text
 VideoConverter/
 ├── VideoConverter.slnx                     # .NET 10 多项目解决方案
-├── Directory.Build.props                   # 全局版本配置 (当前 1.0.2)
+├── Directory.Build.props                   # 全局版本配置 (当前 1.0.3)
 ├── Dockerfile                              # 多阶段构建 (WASM + ASP.NET Core Linux 运行时)
 ├── docker-compose.yml                      # Docker Compose 编排模板 (默认拉取 Docker Hub 镜像)
 ├── .github/workflows/docker-publish.yml    # 推送 main / v* 标签时自动构建并发布 Docker Hub 镜像
@@ -297,6 +297,8 @@ dotnet publish src/VideoConverter.Desktop/VideoConverter.Desktop.csproj -c Relea
 ### 方式五：Android 原生 App 打包与安装
 
 > 前置要求：`dotnet workload install android`、JDK 17+ 与 Android SDK（已在 `VideoConverter.Android.csproj` 中兼容 `D:\Android\sdk` 与 `D:\Android\jdk`）。
+>
+> 注意：不要直接分发 `dotnet build` 生成的 Debug APK。Fast Deployment 模式不会把程序集完整打进 APK，安装到其它设备后会在启动时报 `No assemblies found ... Assuming this is part of Fast Deployment` 并闪退。项目已设置 `EmbedAssembliesIntoApk=true` 强制嵌入程序集，仍应优先使用下面的 `dotnet publish` Release 签名包。
 
 1. **发布并签名 APK**（支持 Android 7.0 ~ Android 15+）：
 ```powershell
@@ -327,7 +329,7 @@ chmod +x dist/desktop-linux-x64/VideoConverter.Desktop
 ```
 - **其他架构**：将 `-r` 改为 `linux-arm64`、`osx-x64` 或 `osx-arm64` 即可，项目会在 `Program.cs` 中通过 `UsePlatformDetect()` 自动适配对应桌面后端。
 - **产物位置**：`dist/desktop-linux-x64/VideoConverter.Desktop`（单文件自包含程序）
-- **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.2`。
+- **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.3`。
 
 > Linux / macOS 与 Windows 共用同一个 `VideoConverter.Desktop` 项目，均支持本机引擎与远程服务器双模式，无需单独维护 Linux 桌面项目。
 

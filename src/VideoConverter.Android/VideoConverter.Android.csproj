@@ -6,8 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>com.apex.videoconverter</ApplicationId>
-    <ApplicationVersion>3</ApplicationVersion>
-    <ApplicationDisplayVersion>1.0.2</ApplicationDisplayVersion>
+    <ApplicationVersion>4</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.3</ApplicationDisplayVersion>
     <ApplicationTitle>Apex VideoConverter</ApplicationTitle>
     <AndroidManifest>Properties\AndroidManifest.xml</AndroidManifest>
     <AndroidKeyStore>true</AndroidKeyStore>
@@ -17,6 +17,7 @@
     <AndroidSigningKeyPass>ApexVideo@2026</AndroidSigningKeyPass>
     <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == '' and Exists('D:\Android\sdk')">D:\Android\sdk</AndroidSdkDirectory>
     <JavaSdkDirectory Condition="'$(JavaSdkDirectory)' == '' and Exists('D:\Android\jdk')">D:\Android\jdk</JavaSdkDirectory>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <TrimMode>partial</TrimMode>
   </PropertyGroup>
 

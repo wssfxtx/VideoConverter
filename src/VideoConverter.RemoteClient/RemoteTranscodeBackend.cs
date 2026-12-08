@@ -54,46 +54,65 @@ public class RemoteTranscodeBackend : ITranscodeBackend, IRemoteEndpointSwitchab
         ConfigureClient(ServerEndpointConfig.NormalizeUrl(baseUrl));
     }
 
-    private void ConfigureClient(string normalizedBaseUrl)
+    private static string NormalizeConfiguredUrl(string? raw)
     {
-        _baseUrl = normalizedBaseUrl;
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)) return string.Empty;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return string.Empty;
+        return raw.TrimEnd('/');
+    }
+
+    private void ConfigureClient(string? normalizedBaseUrl)
+    {
+        string url = NormalizeConfiguredUrl(normalizedBaseUrl);
+        _baseUrl = url;
         _hubStarted = false;
+        _hub = null;
         _serverBrowseCache.Clear();
         _sambaBrowseCache.Clear();
 
-        _http = new HttpClient
+        try
         {
-            BaseAddress = new Uri((string.IsNullOrWhiteSpace(_baseUrl) ? "http://localhost:8080" : _baseUrl) + "/"),
-            Timeout = TimeSpan.FromMinutes(30)
-        };
-
-        if (string.IsNullOrWhiteSpace(_baseUrl))
-        {
-            _hub = null;
-            return;
-        }
-
-        _hub = new HubConnectionBuilder()
-            .WithUrl($"{_baseUrl}/hubs/transcode")
-            .AddJsonProtocol(options =>
+            _http = new HttpClient
             {
-                options.PayloadSerializerOptions.TypeInfoResolverChain.Insert(0, VideoConverterJsonContext.Default);
-            })
-            .WithAutomaticReconnect()
-            .Build();
+                BaseAddress = new Uri((string.IsNullOrWhiteSpace(url) ? "http://localhost:8080" : url) + "/"),
+                Timeout = TimeSpan.FromMinutes(30)
+            };
 
-        _hub.On<QueueSnapshotDto>("QueueSnapshotReceived", s => QueueSnapshotReceived?.Invoke(s));
-        _hub.On<TranscodeTaskDto>("TaskUpdated", t => TaskUpdated?.Invoke(t));
-        _hub.On<EngineStatusDto>("EngineStatusUpdated", e => EngineStatusUpdated?.Invoke(e));
-        _hub.On<LogEntryDto>("LogAdded", l => LogAdded?.Invoke(l));
+            if (string.IsNullOrWhiteSpace(url)) return;
+
+            _hub = new HubConnectionBuilder()
+                .WithUrl($"{url}/hubs/transcode")
+                .AddJsonProtocol(options =>
+                {
+                    options.PayloadSerializerOptions.TypeInfoResolverChain.Insert(0, VideoConverterJsonContext.Default);
+                })
+                .WithAutomaticReconnect()
+                .Build();
+
+            _hub.On<QueueSnapshotDto>("QueueSnapshotReceived", s => QueueSnapshotReceived?.Invoke(s));
+            _hub.On<TranscodeTaskDto>("TaskUpdated", t => TaskUpdated?.Invoke(t));
+            _hub.On<EngineStatusDto>("EngineStatusUpdated", e => EngineStatusUpdated?.Invoke(e));
+            _hub.On<LogEntryDto>("LogAdded", l => LogAdded?.Invoke(l));
+        }
+        catch
+        {
+            _baseUrl = string.Empty;
+            _hub = null;
+            _http = new HttpClient
+            {
+                BaseAddress = new Uri("http://localhost:8080/"),
+                Timeout = TimeSpan.FromMinutes(30)
+            };
+        }
     }
 
     public async Task SwitchBaseUrlAsync(string baseUrl, CancellationToken ct = default)
     {
         string normalized = ServerEndpointConfig.NormalizeUrl(baseUrl);
-        if (string.IsNullOrWhiteSpace(normalized))
+        if (string.IsNullOrWhiteSpace(normalized) || string.IsNullOrWhiteSpace(NormalizeConfiguredUrl(normalized)))
         {
-            throw new ArgumentException("服务器地址不能为空", nameof(baseUrl));
+            throw new ArgumentException("服务器地址格式无效，请输入如 http://10.0.0.4:8080", nameof(baseUrl));
         }
 
         var oldHub = _hub;

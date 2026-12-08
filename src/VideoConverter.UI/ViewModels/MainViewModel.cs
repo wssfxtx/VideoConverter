@@ -624,6 +624,22 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task InitializeAsync()
     {
+        try
+        {
+            await InitializeCoreAsync();
+        }
+        catch (Exception ex)
+        {
+            RunOnUiThread(() =>
+            {
+                ServerManagerStatus = $"初始化失败：{ex.Message}";
+                StatusSummary = "启动异常，请检查服务器配置或网络连接";
+            });
+        }
+    }
+
+    private async Task InitializeCoreAsync()
+    {
         if (_backend is IRemoteEndpointSwitchable switchable && !switchable.HasConfiguredServer)
         {
             if (ActiveServerEndpoint != null && !string.IsNullOrWhiteSpace(ActiveServerEndpoint.Url))
@@ -709,13 +725,25 @@ public partial class MainViewModel : ViewModelBase
 
     private static void RunOnUiThread(Action action)
     {
+        void InvokeSafely()
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"UI callback failed: {ex}");
+            }
+        }
+
         if (Application.Current == null || Dispatcher.UIThread.CheckAccess())
         {
-            action();
+            InvokeSafely();
         }
         else
         {
-            Dispatcher.UIThread.Post(action);
+            Dispatcher.UIThread.Post(InvokeSafely);
         }
     }
 

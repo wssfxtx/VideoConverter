@@ -34,8 +34,15 @@ public sealed class AppUpdateService : IAppUpdateService
     public AppUpdateService(HttpClient? httpClient = null)
     {
         _httpClient = httpClient ?? new HttpClient();
-        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd($"ApexVideoConverter/{CurrentVersion}");
-        _httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        try
+        {
+            _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd($"ApexVideoConverter/{CurrentVersion}");
+            _httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        }
+        catch
+        {
+            // A malformed version string must never prevent the app from starting.
+        }
     }
 
     public string CurrentVersion { get; } = GetCurrentVersion();
