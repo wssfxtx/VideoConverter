@@ -3,6 +3,7 @@ using System.Linq;
 using Android.App;
 using Android.Content.PM;
 using Android.Runtime;
+using Android.Util;
 using Avalonia;
 using Avalonia.Android;
 using Avalonia.Media;
@@ -22,6 +23,11 @@ public class MainApplication : AvaloniaAndroidApplication<App>
 
     public override void OnCreate()
     {
+        AndroidEnvironment.UnhandledExceptionRaiser += (_, e) =>
+            Log.Error("ApexVideoConverter", e.Exception?.ToString() ?? "Unhandled Android exception");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log.Error("ApexVideoConverter", e.ExceptionObject?.ToString() ?? "Unhandled domain exception");
+
         App.MainViewModelFactory = () =>
         {
             var endpointStore = new AndroidServerEndpointStore();
