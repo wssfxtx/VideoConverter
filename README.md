@@ -23,7 +23,7 @@
 - [系统架构](#-系统架构)
 - [目录结构](#-目录结构)
 - [快速部署与运行](#-快速部署与运行)
-  - [最新发布包 v1.0.1](#最新发布包-v101)
+  - [最新发布包 v1.0.2](#最新发布包-v102)
   - [方式一：Docker Hub 镜像一键安装（推荐）](#方式一docker-hub-镜像一键安装推荐)
   - [方式二：本地源码构建 Docker 镜像](#方式二本地源码构建-docker-镜像)
   - [方式三：Windows 桌面 GUI 客户端（本机 + 远程双模式）](#方式三windows-桌面-gui-客户端本机--远程双模式)
@@ -64,6 +64,7 @@
 - 启动时自动探测本地环境与 `PATH` 中的 FFmpeg；若未检测到，自动匹配当前系统与架构（`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-x64`、`osx-arm64`）：
   - **Windows**：自动拉取官方发行包并提取 `ffmpeg.exe`、`ffprobe.exe` 及相关 `.dll`。
   - **Linux**：自动拉取 `tar.xz` 构建包，提取 `ffmpeg`、`ffprobe` 及 `lib/*.so*` 动态链接库，自动恢复 `.so` 版本符号链接并赋予 `0755` 可执行权限；启动子进程时自动注入 `LD_LIBRARY_PATH`，若宿主机缺少系统依赖库则自动回退到静态 GPL 构建。
+- **应用新版本检测**：Windows / Linux / macOS 桌面端与 Android 端启动时自动检查 GitHub Releases，发现新版本后显示提示横幅，可一键打开对应平台的安装包下载地址（6 小时内只检查一次，网络异常静默忽略）。
 
 ### 3. 精细化画质、码率控制与智能跳过
 - **编码与封装**：支持 `HEVC (H.265)` / `H.264` 编码与 `MP4`（自动 `-movflags +faststart` + `hvc1` 标签）/ `MKV` 封装；支持音频流无损直通复制（检测到 MP4 不兼容音频如 DTS/FLAC/TrueHD/PCM 时自动转 AAC 192k）。
@@ -123,7 +124,7 @@ flowchart LR
 ```text
 VideoConverter/
 ├── VideoConverter.slnx                     # .NET 10 多项目解决方案
-├── Directory.Build.props                   # 全局版本配置 (当前 1.0.1)
+├── Directory.Build.props                   # 全局版本配置 (当前 1.0.2)
 ├── Dockerfile                              # 多阶段构建 (WASM + ASP.NET Core Linux 运行时)
 ├── docker-compose.yml                      # Docker Compose 编排模板 (默认拉取 Docker Hub 镜像)
 ├── .github/workflows/docker-publish.yml    # 推送 main / v* 标签时自动构建并发布 Docker Hub 镜像
@@ -148,20 +149,20 @@ VideoConverter/
 
 ## 🚀 快速部署与运行
 
-### 最新发布包 v1.0.1
+### 最新发布包 v1.0.2
 
-GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.1>
+GitHub Release：<https://github.com/wssfxtx/VideoConverter/releases/tag/v1.0.2>
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `ApexVideoConverter-v1.0.1-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
-| Android | `ApexVideoConverter-v1.0.1-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
-| Linux x64 | `ApexVideoConverter-v1.0.1-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
+| Windows x64 | `ApexVideoConverter-v1.0.2-win-x64.zip` | 单文件桌面程序，内含 `ffmpeg.exe` / `ffprobe.exe` |
+| Android | `ApexVideoConverter-v1.0.2-android-debug.apk` | 调试签名 APK，仅用于测试安装 |
+| Linux x64 | `ApexVideoConverter-v1.0.2-linux-x64.tar.gz` | 单文件自包含桌面程序，需系统 FFmpeg 或自动下载 |
 
 Linux 桌面程序使用方式：
 
 ```bash
-tar -xzf ApexVideoConverter-v1.0.1-linux-x64.tar.gz
+tar -xzf ApexVideoConverter-v1.0.2-linux-x64.tar.gz
 chmod +x ApexVideoConverter
 ./ApexVideoConverter
 ```
@@ -326,7 +327,7 @@ chmod +x dist/desktop-linux-x64/VideoConverter.Desktop
 ```
 - **其他架构**：将 `-r` 改为 `linux-arm64`、`osx-x64` 或 `osx-arm64` 即可，项目会在 `Program.cs` 中通过 `UsePlatformDetect()` 自动适配对应桌面后端。
 - **产物位置**：`dist/desktop-linux-x64/VideoConverter.Desktop`（单文件自包含程序）
-- **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.1`。
+- **版本信息**：由根目录 `Directory.Build.props` 统一控制，当前为 `1.0.2`。
 
 > Linux / macOS 与 Windows 共用同一个 `VideoConverter.Desktop` 项目，均支持本机引擎与远程服务器双模式，无需单独维护 Linux 桌面项目。
 

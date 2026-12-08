@@ -176,6 +176,19 @@ public sealed class DesktopPlatformFileActions : IPlatformFileActions
         return files != null && files.Count > 0 ? files[0].Path.LocalPath : null;
     }
 
+    public void OpenUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Opening a browser is best-effort; never block the UI on it.
+        }
+    }
+
     public Task OpenOrDownloadOutputAsync(string taskId, string outputPath)
     {
         try

@@ -186,6 +186,21 @@ public sealed class AndroidPlatformFileActions : IPlatformFileActions
     public Task<string?> PickFFmpegExecutableAsync() =>
         Task.FromResult<string?>(null);
 
+    public void OpenUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            var intent = new Intent(Intent.ActionView, AndroidNet.Uri.Parse(url));
+            intent.AddFlags(ActivityFlags.NewTask);
+            _context.StartActivity(intent);
+        }
+        catch
+        {
+            // Opening a browser is best-effort; never block the UI on it.
+        }
+    }
+
     public Task OpenOrDownloadOutputAsync(string taskId, string outputPath)
     {
         string? url = taskId == "__logs__"
@@ -216,6 +231,8 @@ public sealed class AndroidTranscodeBackend : RemoteTranscodeBackend
             SupportsWindowChrome = false,
             SupportsSamba = true,
             SupportsServerSwitch = true,
+            SupportsAppUpdate = true,
+            AppUpdatePlatform = AppUpdatePlatform.Android,
             PlatformLabel = "Android · Remote Server"
         })
     {

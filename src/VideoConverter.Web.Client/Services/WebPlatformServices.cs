@@ -108,6 +108,14 @@ public sealed class WebPlatformFileActions : IPlatformFileActions
     public Task<string?> PickFFmpegExecutableAsync() =>
         Task.FromResult<string?>(null);
 
+    public void OpenUrl(string url)
+    {
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            BrowserInterop.TriggerDownload(url);
+        }
+    }
+
     public Task OpenOrDownloadOutputAsync(string taskId, string outputPath)
     {
         string? url = taskId == "__logs__"

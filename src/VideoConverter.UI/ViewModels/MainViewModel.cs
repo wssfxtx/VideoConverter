@@ -93,6 +93,10 @@ public partial class MainViewModel : ViewModelBase
     private readonly IAppSettingsService _settingsService;
     private readonly IThemeService? _themeService;
     private readonly IServerEndpointStore? _serverEndpointStore;
+    private readonly IAppUpdateService _appUpdateService;
+    private string? _appDownloadUrl;
+    private string? _appReleaseUrl;
+    private const string AppReleasePageUrl = "https://github.com/wssfxtx/VideoConverter/releases/latest";
 
     public PlatformCapabilities Capabilities => _backend.Capabilities;
     public IWindowController? WindowController { get; set; }
@@ -327,6 +331,15 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _latestVersion = string.Empty;
+
+    [ObservableProperty]
+    private bool _showAppUpdateBanner = false;
+
+    [ObservableProperty]
+    private string _appLatestVersionText = string.Empty;
+
+    [ObservableProperty]
+    private string _appCurrentVersionText = string.Empty;
 
     [ObservableProperty]
     private bool _isDownloadingFFmpeg = false;
@@ -583,13 +596,16 @@ public partial class MainViewModel : ViewModelBase
         IAppSettingsService settingsService,
         IThemeService? themeService = null,
         bool autoInitialize = true,
-        IServerEndpointStore? serverEndpointStore = null)
+        IServerEndpointStore? serverEndpointStore = null,
+        IAppUpdateService? appUpdateService = null)
     {
         _backend = backend;
         _fileActions = fileActions;
         _settingsService = settingsService;
         _themeService = themeService;
         _serverEndpointStore = serverEndpointStore;
+        _appUpdateService = appUpdateService ?? new AppUpdateService();
+        AppCurrentVersionText = $"v{_appUpdateService.CurrentVersion}";
 
         _backend.QueueSnapshotReceived += OnQueueSnapshotReceived;
         _backend.TaskUpdated += OnTaskUpdated;
@@ -637,12 +653,39 @@ public partial class MainViewModel : ViewModelBase
 
         var status = await statusTask;
         ApplyEngineStatus(status);
+
+        if (Capabilities.SupportsAppUpdate)
+        {
+            _ = CheckAppUpdateAsync();
+        }
+
         if (Capabilities.SupportsServerDirectoryBrowser && !status.IsFFmpegAvailable && !status.IsDownloadingFFmpeg)
         {
             _ = AutoDetectFFmpegAsync();
         }
 
         _ = InitializeDeferredAsync();
+    }
+
+    private async Task CheckAppUpdateAsync()
+    {
+        try
+        {
+            var info = await _appUpdateService.CheckAsync(Capabilities.AppUpdatePlatform);
+            if (info == null) return;
+
+            RunOnUiThread(() =>
+            {
+                AppLatestVersionText = $"v{info.LatestVersion}";
+                _appDownloadUrl = info.DownloadUrl;
+                _appReleaseUrl = info.ReleaseUrl;
+                ShowAppUpdateBanner = true;
+            });
+        }
+        catch
+        {
+            // Update checks are best-effort and must never break app startup.
+        }
     }
 
     private async Task InitializeDeferredAsync()
@@ -1202,6 +1245,17 @@ public partial class MainViewModel : ViewModelBase
 
     [RelayCommand]
     public void DismissUpdateBanner() => ShowUpdateBanner = false;
+
+    [RelayCommand]
+    public void DismissAppUpdateBanner() => ShowAppUpdateBanner = false;
+
+    [RelayCommand]
+    public void DownloadAppUpdate()
+    {
+        string url = _appDownloadUrl ?? _appReleaseUrl ?? AppReleasePageUrl;
+        _fileActions.OpenUrl(url);
+        ShowAppUpdateBanner = false;
+    }
 
     [RelayCommand]
     public async Task UpgradeFFmpegAsync()

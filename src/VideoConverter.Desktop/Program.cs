@@ -60,7 +60,8 @@ sealed class Program
                 settingsService,
                 themeService: null,
                 autoInitialize: true,
-                serverEndpointStore: endpointStore);
+                serverEndpointStore: endpointStore,
+                appUpdateService: new AppUpdateService());
         };
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
@@ -84,6 +85,12 @@ sealed class Program
             SupportsWindowChrome = true,
             SupportsSamba = true,
             SupportsServerSwitch = true,
+            SupportsAppUpdate = true,
+            AppUpdatePlatform = OperatingSystem.IsWindows()
+                ? AppUpdatePlatform.Windows
+                : OperatingSystem.IsMacOS()
+                    ? AppUpdatePlatform.MacOS
+                    : AppUpdatePlatform.Linux,
             PlatformLabel = $"Desktop · {RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})"
         };
     }

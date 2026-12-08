@@ -30,6 +30,12 @@ public sealed class DesktopHybridTranscodeBackend : ITranscodeBackend, IRemoteEn
             SupportsWindowChrome = true,
             SupportsSamba = true,
             SupportsServerSwitch = true,
+            SupportsAppUpdate = true,
+            AppUpdatePlatform = OperatingSystem.IsWindows()
+                ? AppUpdatePlatform.Windows
+                : OperatingSystem.IsMacOS()
+                    ? AppUpdatePlatform.MacOS
+                    : AppUpdatePlatform.Linux,
             PlatformLabel = "Desktop UI · Remote Server"
         });
 

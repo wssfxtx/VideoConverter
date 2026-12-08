@@ -45,6 +45,7 @@ public interface IPlatformFileActions
     Task<string?> PickOutputDirectoryAsync();
     Task<string?> PickFFmpegExecutableAsync();
     Task OpenOrDownloadOutputAsync(string taskId, string outputPath);
+    void OpenUrl(string url) { }
 }
 
 public interface ITranscodeBackend

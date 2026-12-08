@@ -15,7 +15,17 @@ public class PlatformCapabilities
     public bool SupportsWindowChrome { get; set; }
     public bool SupportsSamba { get; set; } = true;
     public bool SupportsServerSwitch { get; set; }
+    public bool SupportsAppUpdate { get; set; }
+    public AppUpdatePlatform AppUpdatePlatform { get; set; } = AppUpdatePlatform.Windows;
     public string PlatformLabel { get; set; } = "Desktop";
+}
+
+public enum AppUpdatePlatform
+{
+    Windows,
+    Android,
+    Linux,
+    MacOS
 }
 
 public class ServerEndpointConfig

@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Android;
 using Avalonia.Media;
 using VideoConverter.AndroidApp.Services;
+using VideoConverter.Services;
 using VideoConverter.ViewModels;
 
 namespace VideoConverter.AndroidApp;
@@ -40,7 +41,8 @@ public class MainApplication : AvaloniaAndroidApplication<App>
                 settingsService,
                 themeService: null,
                 autoInitialize: true,
-                serverEndpointStore: endpointStore);
+                serverEndpointStore: endpointStore,
+                appUpdateService: new AppUpdateService());
         };
 
         base.OnCreate();
